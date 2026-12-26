@@ -44,6 +44,10 @@ test('multiple possible dates need a new selection', async () => {
   assert.equal(c.offer, undefined)
   assert.equal(writes.length, 0)
 })
+test('an unsupported time cannot reuse a previous morning booking', async () => {
+  const { writes } = await run(['tomorrow morning', 'actually tomorrow at 11 pm', 'yes'])
+  assert.equal(writes.length, 0)
+})
 test('invalid dates cannot cross a month boundary by automatic rollover', () => {
   assert.equal(validDay('2027-02-29', Date.parse('2027-02-27T10:00Z')), false)
 })

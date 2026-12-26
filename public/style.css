@@ -769,12 +769,14 @@ dialog input {
   color: white;
 }
 .phone {
+  grid-template-columns: minmax(0, 1fr);
   display: grid;
   place-items: center;
   min-height: 100dvh;
   background: #dae4e1;
 }
 .phone section {
+  min-width: 0;
   width: min(460px, 100%);
   height: min(840px, 100dvh);
   display: flex;
@@ -811,7 +813,75 @@ dialog input {
   padding: 10px;
   background: #f6f8f9;
 }
+#choices:not(:empty) {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  justify-content: center;
+  background: #f0ece6;
+  padding: 8px 10px 14px;
+  max-height: 32dvh;
+  overflow: auto;
+}
+#choices button {
+  padding: 8px 12px;
+  border-radius: 20px;
+  background: white;
+  color: #076957;
+  font-size: 0.86rem;
+  border: 1px solid #97c4b8;
+  white-space: normal;
+}
+#choices button:hover {
+  background: #dcf9ef;
+}
+.chatFoot a {
+  color: #086858;
+  font-weight: 600;
+}
+.proposeBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  gap: 8px;
+  background: #f3f7fe;
+  font-size: 0.85rem;
+  color: #334e74;
+}
+.proposeBar button,
+.receipt button {
+  height: 32px;
+  font-size: 0.85rem;
+}
+.receipt,
+.scenario {
+  display: grid;
+  gap: 5px;
+  margin: 14px 0 0;
+  background: #f3f6fa;
+  padding: 12px;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: #414f63;
+  border-radius: 10px;
+}
+.receipt div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  justify-content: space-between;
+  align-items: center;
+}
+.receipt code {
+  font-size: 0.8rem;
+}
+.receipt button {
+  margin-top: 6px;
+}
 dialog {
+  max-height: 94dvh;
+  overflow: auto;
   width: min(390px, 94vw);
   border: none;
   border-radius: 16px;
@@ -848,6 +918,10 @@ dialog label svg {
   bottom: 11px;
   right: 12px;
   pointer-events: none;
+}
+dialog .import {
+  width: 100%;
+  margin: 12px 0 6px;
 }
 dialog .primary {
   margin: 22px 0 0;
@@ -891,6 +965,17 @@ dialog p,
 #insights h2 {
   font-size: 1.12rem;
   margin-bottom: 18px;
+}
+#insights .field {
+  padding: 10px 0;
+  gap: 16px;
+}
+#insights .note {
+  margin-top: 12px;
+  font-size: 0.82rem;
+}
+#insights .barRow b {
+  text-align: right;
 }
 .barRow {
   display: grid;

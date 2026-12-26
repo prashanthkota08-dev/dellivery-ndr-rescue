@@ -118,6 +118,15 @@ export class Store {
       updated,
       resolved,
       amount,
+      reviewAt: c.reviewAt,
+      firstContactMs:
+        c.failedAt && c.messages[0]?.role === 'agent' && created >= c.failedAt
+          ? created - c.failedAt
+          : null,
+      replied: !!c.replied,
+      pending: !!c.pending,
+      retried: !!c.trace?.some((a, i, all) => all.findIndex((b) => b.ref === a.ref) < i),
+      confirmed: !!c.outcome || c.history.some((h) => h.label.startsWith('Customer confirmed')),
       name: scope.startsWith('demo:')
         ? c.name
         : c.name
@@ -132,7 +141,9 @@ export class Store {
     const due = c.pending
       ? c.pending.retryAt
       : c.state === 'waiting' && !c.stopped
-        ? (c.reminded || c.created) + this.delay
+        ? c.reminded
+          ? c.reviewAt || c.reminded + this.delay
+          : c.reminderAt || c.created + this.delay
         : null
     const verb = insert ? 'INSERT OR IGNORE' : 'INSERT OR REPLACE'
     await this.sql(
@@ -147,9 +158,20 @@ export class Store {
     )
   }
   async list(scope) {
-    return (
-      await this.sql('SELECT summary FROM cases WHERE scope=? ORDER BY updated DESC', scope)
-    ).map((r) => JSON.parse(r.summary))
+    return (await this.sql('SELECT summary FROM cases WHERE scope=? ORDER BY updated DESC', scope))
+      .map((r) => {
+        const row = JSON.parse(r.summary)
+        // A legacy confirmed result is evidence of both a reply and consent.
+        row.replied ??= !!row.resolved
+        row.confirmed ??= !!row.resolved
+        if (row.state === 'waiting' && row.reviewAt <= Date.now()) {
+          row.state = 'review'
+          row.review = true
+          row.updated = row.reviewAt
+        }
+        return row
+      })
+      .sort((a, b) => b.updated - a.updated)
   }
   async due(now, limit = 25) {
     return this.sql('SELECT id FROM cases WHERE due<=? ORDER BY due LIMIT ?', now, limit)

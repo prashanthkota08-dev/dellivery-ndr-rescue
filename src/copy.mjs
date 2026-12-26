@@ -173,6 +173,12 @@ const messages = {
     'Aapke {brand} parcel ka reminder. Delivery mein madad chahiye?',
     'உங்கள் {brand} பார்சல் குறித்த நினைவூட்டல். டெலிவரிக்கு உதவி வேண்டுமா?',
   ],
+  paused: [
+    'I’ve put that on hold. No change was made. Tell me what works when you’re ready.',
+    'अभी कोई बदलाव नहीं किया है। जब आप तैयार हों, तो अपना अनुरोध बताइए।',
+    'Abhi koi change nahi hua hai. Jab aap ready hon, bata dijiye.',
+    'இப்போது எந்த மாற்றமும் செய்யவில்லை. நீங்கள் தயாரானதும் தெரிவிக்கவும்.',
+  ],
   ops: [
     'I’ve passed this to our delivery team for review.',
     'हमारी टीम को जाँच के लिए भेज दिया है।',

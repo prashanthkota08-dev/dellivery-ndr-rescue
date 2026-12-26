@@ -258,6 +258,20 @@ function timeline(c) {
     )
     .join('')
 }
+function writeInfo(c) {
+  if (c.trace?.length) {
+    const count = c.receipt?.effects
+    return `<div class="receipt"><b>${demo ? 'Simulated TMS' : 'TMS write history'}</b>
+    <span>${c.trace.length} request${c.trace.length === 1 ? '' : 's'}${count != null ? ' · ' + count + ' stored change' + (count === 1 ? '' : 's') : ''}</span>
+    ${c.trace.map((x) => `<div><code>${h(x.ref)}</code><span>${h(x.status)}</span></div>`).join('')}
+    ${!demo ? '<button class="outline" data-do="verify">Check TMS record</button>' : ''}</div>`
+  }
+  if (c.dropReceipt && !closed(c))
+    return '<p class="scenario">The simulator will save the change, then drop its first response. Confirm in Customer chat to see the retry.</p>'
+  if (c.state === 'waiting' && c.reviewAt - c.created === 30000)
+    return `<p class="scenario">${c.reminded ? 'Reminder sent.' : 'One reminder after 15 seconds.'} Desk review at 30 seconds without a reply.</p>`
+  return ''
+}
 function details(c) {
   const line = (name, value) =>
     `<div class="field"><span>${name}</span><strong>${value}</strong></div>`
@@ -265,19 +279,21 @@ function details(c) {
  <div class="awb">${h(c.awb)}<button title="Copy AWB" aria-label="Copy AWB" data-do="copy">${ic('Copy')}</button></div>
  ${line('Brand', h(c.brand))}${line('City', h(c.city))}${line('COD amount', price(c.amount))}${line('Attempt', h(c.attempt))}${line('Reason', label(c.reason, reasons))}
  ${c.outcome ? `<div class="outcome">${ic('CircleCheckBig')}${label(c.outcome.action, actions)}</div>` : ''}
- </div><div class="detailSection timeline"><h3>${ic('History')} Timeline</h3><ol>${timeline(c)}</ol></div>`
+ ${writeInfo(c)}</div><div class="detailSection timeline"><h3>${ic('History')} Timeline</h3><ol>${timeline(c)}</ol></div>`
 }
 function renderThread(c) {
   const human = c.state === 'human',
     isClosed = closed(c)
-  const key = [c.id, c.state, c.lang, c.unverified].join(':')
+  const key = [c.id, c.state, c.lang, c.unverified, c.proposal].join(':')
   if (lastThread !== key) {
     set(
       'chat',
       `<div class="chatHead"><button data-do="back" class="mobileOnly" aria-label="Back to inbox">${ic('ArrowLeft')}</button>${avatar(c.name)}<div class="who"><strong>${h(c.name)}</strong><div>${ic('Languages')} ${label(c.lang, languages)} <span>·</span> ${h(c.city)}</div></div>
    ${!isClosed && !c.unverified ? `<button class="outline take" data-do="${human ? 'resume' : 'takeover'}">${ic(human ? 'Bot' : 'Hand')}${human ? 'Resume agent' : 'Take over'}</button>` : badge(c.state)}
    <button class="smallOnly" data-do="details" aria-label="Shipment details">${ic('PanelRight')}</button>
-   </div><div class="thread" id="thread"></div><div class="chatFoot">${human ? compose('Reply as operator') : `<span>${ic(isClosed ? 'LockKeyhole' : c.state === 'review' ? 'Headset' : 'Bot')}${isClosed ? 'Chat closed' : c.state === 'review' ? 'Needs review' : 'Agent active'}</span>`}
+   </div><div class="thread" id="thread"></div>
+   ${human ? `<div class="proposeBar"><span>${c.proposal ? 'Awaiting customer confirmation' : 'Automation paused'}</span><button class="outline" data-do="propose">${c.proposal ? 'Change proposal' : 'Propose fix'}</button></div>` : ''}
+   <div class="chatFoot">${human ? compose('Reply as operator') : `<span>${ic(isClosed ? 'LockKeyhole' : c.state === 'review' ? 'Headset' : 'Bot')}${isClosed ? 'Chat closed' : c.state === 'review' ? 'Needs review' : 'Agent active'}</span>`}
    <a href="#chat/${c.id}" target="_blank" rel="noopener" title="Open customer chat">${human ? 'Customer view' : 'Customer chat'} ${ic('ExternalLink')}</a></div>`,
     )
     lastThread = key
@@ -311,6 +327,23 @@ async function loadThread() {
 }
 function insights() {
   const s = stats(rows)
+  const eligible = rows.filter((x) => x.firstContactMs != null)
+  const fast = eligible.filter((x) => x.firstContactMs <= 1800000).length
+  const count = (fn) => rows.filter(fn).length
+  const row = (name, value) =>
+    `<div class="field"><span>${name}</span><strong>${value}</strong></div>`
+  const funnel = [
+    ['Contacted', s.contacts],
+    ['Replied', count((x) => x.replied && x.contacted)],
+    ['Confirmed a change', count((x) => x.confirmed && x.contacted)],
+    ['TMS accepted', s.n],
+    ['Provisional rescues', s.count],
+  ]
+    .map(
+      ([name, n]) =>
+        `<div class="barRow"><div>${name}</div><progress max="${s.contacts || 1}" value="${n}"></progress><b>${n}</b></div>`,
+    )
+    .join('')
   const cost = rows.reduce((n, x) => n + 0.35 * x.outbound + 8 * Number(x.review), 0)
   const table = (heading, dict, key) =>
     `<section><h2>${heading}</h2>${Object.entries(dict)
@@ -322,6 +355,26 @@ function insights() {
       })
       .join('')}</section>`
   return (
+    `<section><h2>From outreach to resolution</h2>${funnel}</section>
+    <section><h2>Service quality</h2>
+    ${row('Contacted within 30 min', eligible.length ? fast + ' / ' + eligible.length : 'No timestamps')}
+    ${row(
+      'Awaiting desk review',
+      count((x) => x.state === 'review'),
+    )}
+    ${row(
+      'Writes awaiting receipt',
+      count((x) => x.pending),
+    )}
+    ${row(
+      'Shipments with retries',
+      count((x) => x.retried),
+    )}
+    ${row(
+      'Opted out',
+      count((x) => x.state === 'opted_out'),
+    )}
+    <p class="note">Contact time starts at the failed attempt. Only chats with a valid attempt time are included. ${demo ? 'This desk uses simulated shipments.' : ''}</p></section>` +
     table('Rescue by failure reason', reasons, 'reason') +
     table('Rescue by language', languages, 'lang') +
     `<section><h2>Estimated cost per rescue</h2><strong class="large">${s.count ? price((cost / s.count).toFixed(2)) : '—'}</strong><p>${price(cost.toFixed(2))} estimated spend across ${s.count} rescues. Assumes ₹0.35 per outbound message and ₹8 per desk review. Excludes hosting and any delivery charges.</p></section>
@@ -375,9 +428,15 @@ async function phone() {
   if (!$('thread')) {
     set(
       'root',
-      `<div class="phone"><section><div class="phoneTop"><img width="40" src="/logo.svg" alt=""><div><strong>Dellivery</strong><small>${h(c.brand)} · Delivery support</small></div>${ic('BadgeCheck')}</div><div class="thread" id="thread"></div><div id="phoneFoot"></div></section></div>`,
+      `<div class="phone"><section><div class="phoneTop"><img width="40" src="/logo.svg" alt=""><div><strong>Dellivery</strong><small>${h(c.brand)} · Delivery support</small></div>${ic('BadgeCheck')}</div><div class="thread" id="thread" aria-live="polite"></div><div id="choices"></div><div id="phoneFoot"></div></section></div>`,
     )
   }
+  set(
+    'choices',
+    (c.choices || [])
+      .map((b) => `<button data-choice="${h(b.text)}">${h(b.label)}</button>`)
+      .join(''),
+  )
   updateBubbles(c, true)
   const mode = c.stopped ? 'stopped' : closed(c) ? 'closed' : 'open'
   if ($('phoneFoot').dataset.mode !== mode) {
@@ -404,6 +463,60 @@ function select(name, title, dict, value, all = true) {
     .map(([k, v]) => `<option value="${h(k)}" ${k === value ? 'selected' : ''}>${h(v)}</option>`)
     .join('')}</select>${ic('ChevronDown')}</label>`
 }
+function proposeFix(c) {
+  const kinds = {
+    reattempt: 'Schedule a re-attempt',
+    address_update: 'Correct address',
+    prepaid: 'Switch to prepaid',
+    rto: 'Confirm a return',
+  }
+  const choose = select(
+    'action',
+    'Proposed change',
+    Object.fromEntries(c.allowed.map((a) => [a, kinds[a]])),
+    c.proposal || c.allowed[0],
+    false,
+  )
+  modal(
+    'Propose a fix',
+    'proposal',
+    choose +
+      '<div id="fields"></div><p>The customer must confirm this change in chat before it reaches the TMS. A different reply withdraws it.</p>',
+    'Send for confirmation',
+  )
+  const action = $('proposal').elements.namedItem('action')
+  const show = () => {
+    $('dialog').querySelector('.formError')?.remove()
+    const days = Object.fromEntries(
+      c.dates.map((d) => [
+        d,
+        new Date(d + 'T00:00Z').toLocaleDateString('en-IN', {
+          weekday: 'short',
+          day: 'numeric',
+          month: 'short',
+          timeZone: 'Asia/Kolkata',
+        }),
+      ]),
+    )
+    set(
+      'fields',
+      action.value === 'reattempt'
+        ? select('date', 'Delivery date (IST)', days, c.dates.at(-2), false) +
+            select(
+              'slot',
+              'Time window',
+              { morning: 'Morning', afternoon: 'Afternoon', evening: 'Evening' },
+              'morning',
+              false,
+            )
+        : action.value === 'address_update'
+          ? `<label>House and street in ${h(c.city)}<input name="line1" maxlength="160" required></label><label>Landmark<input name="landmark" maxlength="90" required></label><label>Serviceable PIN<input name="pincode" inputmode="numeric" pattern="[1-9][0-9]{5}" required></label>`
+          : '',
+    )
+  }
+  action.addEventListener('change', show)
+  show()
+}
 function report(e) {
   if ($('dialog').open) {
     const notice = document.createElement('p')
@@ -411,6 +524,12 @@ function report(e) {
     notice.textContent =
       {
         no_open_ndr: 'No open NDR for this AWB.',
+        invalid_slot: 'Choose a valid time within the next three days, excluding Sundays.',
+        invalid_pin: 'That PIN is outside the service area. Check with the customer.',
+        invalid_address: 'Include the house number, street, landmark and six-digit PIN.',
+        unsafe_reply: 'Remove payment promises, contact details or links.',
+        disabled_action: 'That action is unavailable for this shipment.',
+        take_over_first: 'This case is no longer with you. Reopen it in the inbox.',
         tms_401: 'Check the sandbox key.',
         tms_403: 'Check the sandbox key.',
         tms_unavailable: 'TMS is temporarily unavailable. Please retry shortly.',
@@ -450,6 +569,12 @@ document.addEventListener('click', async (e) => {
   if (!b || busy) return
   const cmd = b.dataset.do
   try {
+    if (customer && b.dataset.choice) {
+      busy = true
+      await api('chat/' + customer, { text: b.dataset.choice })
+      await refresh()
+      return
+    }
     if (b.dataset.id) {
       selected = b.dataset.id
       renderList()
@@ -463,6 +588,43 @@ document.addEventListener('click', async (e) => {
       return
     }
     switch (cmd) {
+      case 'propose':
+        proposeFix(current)
+        break
+      case 'import': {
+        busy = true
+        b.disabled = true
+        b.textContent = 'Checking the feed…'
+        try {
+          const result = await api('ops/poll', {})
+          $('dialog').close()
+          tab = 'inbox'
+          selected = query = brand = lang = reason = ''
+          filter = 'all'
+          $('search').value = ''
+          await refresh()
+          toast(
+            result.events +
+              ' open events checked. ' +
+              (result.more ? 'More available.' : 'End of feed.'),
+          )
+        } finally {
+          b.disabled = false
+          b.textContent = 'Import up to 10 open NDRs'
+        }
+        break
+      }
+      case 'verify': {
+        busy = true
+        const rec = await api('ops/' + selected, { command: 'verify' })
+        modal(
+          'TMS record',
+          'receipt',
+          `<p>Shipment status · <b>${h(rec.status)}</b></p><p>Timeline events · ${rec.timelineSize ?? 'Unavailable'}</p><p>Events matching this action · ${rec.matchingEvents ?? 'Unavailable'}</p><p>Counts include earlier events for this AWB. Check the write history for individual attempts.</p>`,
+          'Close',
+        )
+        break
+      }
       case 'back':
         $('desk').classList.remove('read')
         break
@@ -511,7 +673,7 @@ document.addEventListener('click', async (e) => {
           modal(
             'Open a shipment',
             'openAWB',
-            '<label>AWB<input name="awb" required autocomplete="off" maxlength="100"></label><p>Reads an open NDR and starts its chat. Confirmed changes write to the sandbox.</p>',
+            '<p>Read the next batch from this tenant’s feed. Each new NDR starts one web chat.</p><button class="outline import" type="button" data-do="import">Import up to 10 open NDRs</button><label>Or enter one AWB<input name="awb" required autocomplete="off" maxlength="100"></label><p>Confirmed changes write to the sandbox.</p>',
             'Open conversation',
           )
           break
@@ -531,9 +693,43 @@ document.addEventListener('click', async (e) => {
             Object.fromEntries(Object.values(reasons).map((x, i) => [i, x])),
             '0',
             false,
-          ) + '<p>Start a simulated shipment. Open Customer chat to reply as the recipient.</p>',
+          ) +
+            select('lang', 'Customer language', languages, 'en', false) +
+            select(
+              'brand',
+              'Brand policy',
+              {
+                boAt: 'boAt · Friendly',
+                Wakefit: 'Wakefit · Formal',
+                'COD Demo': 'COD Demo · English & Hindi, no prepaid',
+              },
+              'boAt',
+              false,
+            ) +
+            select(
+              'scenario',
+              'Scenario',
+              {
+                normal: 'Standard delivery',
+                lost: 'Lose the first write response',
+                quiet: 'No reply · 15 second reminder',
+              },
+              'normal',
+              false,
+            ) +
+            '<p>Open Customer chat to reply as the recipient. Demo changes stay in the simulator.</p>',
           'Start conversation',
         )
+        {
+          const controls = $('newDemo').elements
+          controls.namedItem('brand').onchange = () => {
+            const restrict = controls.namedItem('brand').value === 'COD Demo'
+            const language = controls.namedItem('lang')
+            for (const option of language.options)
+              option.disabled = restrict && !['en', 'hi'].includes(option.value)
+            if (language.selectedOptions[0]?.disabled) language.value = 'en'
+          }
+        }
         break
       case 'filters':
         modal(
@@ -611,9 +807,14 @@ document.addEventListener('submit', async (e) => {
       lang = d.lang
       renderList(true)
     }
+    if (form.id === 'proposal') {
+      await api('ops/' + selected, { ...d, command: 'propose' })
+      toast('Proposal sent for customer confirmation.')
+    }
     if (form.id === 'newDemo') {
       const result = await api('ops/demo', d)
       selected = result.id
+      tab = 'inbox'
       filter = 'all'
       reason = brand = lang = query = ''
       $('search').value = ''

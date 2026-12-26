@@ -31,7 +31,7 @@ export class TMS {
     this.transport = transport.bind(globalThis)
     this.wait = wait
   }
-  async request(path, body, idempotency) {
+  async request(path, body, idempotency, observe = () => {}) {
     const headers = { Authorization: 'Bearer ' + this.key, Accept: 'application/json' }
     if (body) {
       if (!idempotency) throw new Error('Missing write identity')
@@ -42,6 +42,7 @@ export class TMS {
       await this.db.permit(await this.scope)
       let retry = 0
       let failure = 'tms_unavailable'
+      let status
       try {
         const r = await this.transport(origin + path, {
           method: body ? 'POST' : 'GET',
@@ -50,9 +51,16 @@ export class TMS {
           signal: AbortSignal.timeout(7500),
           redirect: 'error',
         })
-        if (r.ok) return r.status === 204 ? {} : await r.json()
-        if (r.status < 500 && ![408, 429].includes(r.status))
+        status = r.status
+        if (r.ok) {
+          const result = r.status === 204 ? {} : await r.json()
+          observe('HTTP ' + status)
+          return result
+        }
+        if (r.status < 500 && ![408, 429].includes(r.status)) {
+          observe('HTTP ' + status)
           throw new Failure(r.status, 'tms_' + r.status)
+        }
         const hint = r.headers.get('retry-after')
         if (hint)
           retry = Number.isFinite(+hint) ? 1000 * Number(hint) : Date.parse(hint) - Date.now()
@@ -66,6 +74,7 @@ export class TMS {
               ? 'tms_bad_response'
               : 'tms_connection_failed'
       }
+      observe(status ? 'HTTP ' + status : failure === 'tms_timeout' ? 'Timed out' : 'No receipt')
       if (i === 4 || retry > 65000) throw new Failure(503, failure)
       await this.wait(Math.max(retry || 0, 240 * 2 ** i + Math.random() * 180))
     }
@@ -110,13 +119,22 @@ export class TMS {
       throw e
     }
   }
-  async write(c, action, payload) {
+  async writeKey(c, action) {
     // A single NDR can only end once. Key does not depend on message id, retry or process.
-    const id = await digest([await this.scope, c.awb, c.ndr, action].join('/'))
+    return digest([await this.scope, c.awb, c.ndr, action].join('/'))
+  }
+  async write(c, action, payload) {
+    const id = await this.writeKey(c, action)
+    const record = (status) => {
+      const trace = (c.trace ??= [])
+      trace.push({ action, ref: id.slice(0, 12), status, at: Date.now() })
+      if (trace.length > 40) trace.shift()
+    }
     return this.request(
       '/shipments/' + encodeURIComponent(c.awb) + '/' + endpoints[action],
       payload,
       id,
+      record,
     )
   }
 }

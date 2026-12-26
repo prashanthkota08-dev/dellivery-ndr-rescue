@@ -92,6 +92,49 @@ assert.equal(
   initial.rows.filter((x) => x.resolved).length + 4,
 )
 console.log('PASS operator metrics reflect the synthetic outcomes')
+const drill = async (scenario, lang = 'en') => {
+  const { id } = await call('ops/demo', { reason: 0, scenario, lang })
+  return {
+    view: () => call('chat/' + id),
+    say: (text) => call('chat/' + id, { text }),
+    desk: (body) => call('ops/' + id, body),
+  }
+}
+const quiet = await drill('quiet')
+const lost = await drill('lost', 'ta')
+await lost.say((await lost.view()).choices.at(-1).text)
+const answer = (await lost.view()).choices[0].text
+await lost.say(answer)
+await lost.say(answer)
+const audit = await lost.desk()
+assert.equal(audit.outcome.payload.slot, 'evening')
+assert.equal(audit.receipt.effects, 1)
+assert.deepEqual(
+  audit.trace.map((x) => x.status),
+  ['No receipt', 'HTTP 200'],
+)
+assert.equal(audit.trace[0].ref, audit.trace[1].ref)
+assert.equal((await lost.view()).trace, undefined)
+console.log('PASS Tamil quick replies, retry with same key, one committed simulator change')
+const guided = await drill('normal', 'hi')
+const c = await guided.desk({ command: 'takeover' })
+const cmd = { command: 'propose', action: 'reattempt', date: c.dates.at(-1), slot: 'afternoon' }
+await guided.desk(cmd)
+await guided.say('नहीं')
+await guided.say('हाँ')
+assert.equal((await guided.desk({ command: 'verify' })).effects, 0)
+await guided.desk({ ...cmd, slot: 'evening' })
+await guided.say('हाँ, सही है')
+assert.equal((await guided.desk()).outcome.payload.slot, 'evening')
+console.log('PASS desk proposal needs fresh consent after a correction')
+const due = await quiet.desk()
+assert.equal(due.reviewAt - due.created, 30000)
+await new Promise((resolve) => setTimeout(resolve, Math.max(0, due.reviewAt - Date.now() + 1200)))
+assert.equal((await quiet.view()).messages.length, 2)
+const silent = await quiet.desk()
+assert.equal(silent.state, 'review')
+assert.equal(silent.history.filter((h) => h.label === 'One-time reminder').length, 1)
+console.log('PASS timed handoff after exactly one reminder')
 console.log(
   'These checks never submit to the remote TMS. Use scripts/smoke.mjs for a real sandbox write.',
 )

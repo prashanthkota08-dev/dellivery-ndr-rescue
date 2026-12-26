@@ -3,10 +3,10 @@
 ## Show the decision before showing the code
 
 1. Open the [desk](https://dellivery-ndr-rescue-desk.almondmarshmallow16.chatgpt.site). Each browser gets a synthetic queue. Select **New chat → Address issue** and open **Customer chat**. Send “Flat 8, Lake Road, near Central School, PIN 11001”. The five-digit PIN is rejected. Send “110016” and then “Haan sahi hai”. The agent retains the address, switches language, asks for consent and records one outcome. Return to the inbox and inspect the timeline.
-2. Start **Not reachable**. Ask for “Sunday morning”. Show the constraint. Ask for a valid day in the next three days, then change the slot before confirming. No booking should appear until the final confirmation.
-3. Select **Review** and **Take over**. Reply from the operator composer. The agent stays silent while the desk owns the thread. Type STOP in the customer tab. Only the opt-out acknowledgement should appear. Show that the desk can no longer send.
+2. Start **Not reachable → Lose the first write response**. Ask for “Sunday morning”. Show the constraint. Tap a valid date and time, then change the slot before confirming. Check the matching references beside **No receipt** and **HTTP 200**. Explain why the simulator counted one stored change after two requests. State which part is simulated.
+3. Start **No reply**. Show the reminder at 15 seconds and handoff at 30 seconds. Select **Review → Take over → Propose fix**. Decline the first suggestion in customer chat. Show that a later yes cannot revive it. Propose again, then type STOP. Only the opt-out acknowledgement should appear. Show that the desk can no longer send.
 4. Open **Insights**. Explain why a return can be resolved, why a request to re-attempt is provisional and why final scans matter. The 20 demo shipments are synthetic and change as the desk is used.
-5. For the integration proof, use **Demo data** to open the sandbox connection. Enter a test tenant key and an open AWB. For a conversation already created by the evaluator, enter the key alone to see that tenant’s existing desk. Use the sandbox shipment timeline to corroborate the write. The interface never needs a real customer’s number.
+5. For integration, use **Demo data** to open the sandbox connection. Enter a disposable tenant key and an open AWB. The key alone shows the tenant’s existing desk and enables **Open AWB → Import up to 10 open NDRs**. After a confirmed change use **Check TMS record**. Cross-check the original shipment timeline for that NDR. The interface never needs a real customer’s number.
 
 ## If Ritu asks about a wrong reschedule
 

@@ -33,6 +33,7 @@ export function start(e, id, now = Date.now()) {
     mode: e.payment_mode || 'COD',
     attempt: e.attempt_no || 1,
     reason: e.reason_code,
+    failedAt: Date.parse(e.attempted_at) || null,
     lang: p.languages.includes(lang) ? lang : p.languages[0],
     created: now,
     state: 'waiting',
@@ -64,14 +65,19 @@ export function start(e, id, now = Date.now()) {
 }
 export function tick(c, now, delay = 3600000) {
   if (c.state !== 'waiting' || c.stopped || c.replied) return
-  if (!c.reminded && now - c.created >= delay) {
-    c.reminded = now
-    event(c, 'One-time reminder', now)
-    send(c, say(c, 'reminder'), now)
-  } else if (c.reminded && now - c.reminded >= delay) {
+  // The web channel is a pull inbox. Visibility starts at the scheduled
+  // deadline even if the next request arrives after both deadlines.
+  const due = c.reminderAt || c.created + delay
+  if (!c.reminded && now >= due) {
+    c.reminded = due
+    event(c, 'One-time reminder', due)
+    send(c, say(c, 'reminder'), due)
+  }
+  const reviewAt = c.reviewAt || c.reminded + delay
+  if (c.reminded && now >= reviewAt) {
     c.state = 'review'
     c.intent = 'no_reply'
-    event(c, 'No reply · assigned to desk', now)
+    event(c, 'No reply · assigned to desk', reviewAt)
   }
 }
 function detail(c, payload) {
@@ -112,9 +118,17 @@ function propose(c, action, payload, now) {
 // advances the counter. Ambiguous failures keep the exact payload for replay.
 export async function flush(c, io, now = Date.now()) {
   const { action, payload } = c.pending
+  const before = c.trace?.at(-1)
+  const logAttempts = () => {
+    for (const attempt of c.trace?.slice(c.trace.indexOf(before) + 1) || []) {
+      event(c, 'TMS request · ' + attempt.status, attempt.at)
+      now = Math.max(now, attempt.at)
+    }
+  }
   try {
     await io.write(c, action, payload)
   } catch (e) {
+    logAttempts()
     const permanent = e.status >= 400 && e.status < 500 && ![408, 429].includes(e.status)
     event(c, permanent ? 'TMS rejected update' : 'TMS response unverified', now)
     c.state = c.stopped ? 'opted_out' : 'review'
@@ -129,6 +143,7 @@ export async function flush(c, io, now = Date.now()) {
     }
     return
   }
+  logAttempts()
   delete c.pending
   reset(c)
   event(c, 'TMS confirmed · ' + actions[action], now)
@@ -173,7 +188,24 @@ export async function receive(c, text, io, now = Date.now()) {
     event(c, 'Opt-out · messaging disabled', now)
     return submit(c, io, now, { action: 'opt_out', payload: {} })
   }
-  if (c.pending || c.resolved || ['closed', 'human', 'review'].includes(c.state)) return
+  if (c.pending || c.resolved || ['closed', 'review'].includes(c.state)) return
+  if (c.state === 'human') {
+    // Only the explicit question sent by this operator may be confirmed.
+    // A correction or any unrelated answer withdraws the offer.
+    if (!c.offer?.fromDesk) return
+    const { action, payload } = c.offer
+    if (
+      !confirmed(t) ||
+      !p.actions.includes(action) ||
+      (action === 'reattempt' && !validDay(payload.date, now))
+    ) {
+      reset(c)
+      event(c, 'Desk proposal withdrawn · review reply', now)
+      return
+    }
+    event(c, 'Customer confirmed desk proposal', now)
+    return submit(c, io, now, { action, payload })
+  }
   if (!p.languages.includes(lang)) return handoff(c, now, 'Unsupported language')
   c.state = 'active'
   const who = intent(t)
@@ -206,6 +238,15 @@ export async function receive(c, text, io, now = Date.now()) {
     event(c, 'Customer declined proposed update', now)
     return reply(c, 'redirect', now)
   }
+  if (
+    /\b(?:hold on|let me check|one minute|wait|maybe|not sure|ruk[o]?|sochunga)\b|रुकिए|अभी नहीं|பொறுங்கள்/i.test(
+      t,
+    )
+  ) {
+    reset(c)
+    event(c, 'Customer asked to pause', now)
+    return reply(c, 'paused', now)
+  }
   const { date, slot, rejectDay, rejectSlot } = schedule(t, now)
   let action = who
   if (rejectDay || rejectSlot) action = 'reattempt'
@@ -213,8 +254,7 @@ export async function receive(c, text, io, now = Date.now()) {
   if (!action && c.phase === 'address_update') action = c.phase
   if (!action && confirmed(t))
     action = c.reason === 'ADDRESS_ISSUE' ? 'address_update' : 'reattempt'
-  if (!action && negative(t) && c.reason === 'CUSTOMER_REFUSED') action = 'rto'
-  if (!action || ((action === 'rto' || action === 'prepaid') && !who)) {
+  if (!action) {
     reset(c)
     c.intent = 'redirect'
     return reply(c, 'redirect', now)
@@ -264,8 +304,10 @@ export async function receive(c, text, io, now = Date.now()) {
       c.validated = a.pincode
       event(c, 'PIN serviceable', now)
     }
-    if (!a.line1 || !/\d/.test(a.line1)) return reply(c, 'line', now)
-    if (!a.landmark) return reply(c, 'landmark', now)
+    if (!a.line1 || !/\d/.test(a.line1) || !/\p{L}/u.test(a.line1)) return reply(c, 'line', now)
+    if (!a.landmark || !/\p{L}/u.test(a.landmark)) return reply(c, 'landmark', now)
+    if (/https?:|www\.|\[phone\]|\[contact\]/i.test(a.line1 + ' ' + a.landmark))
+      return handoff(c, now, 'Unexpected contact details in address')
     if (!a.pincode) return reply(c, 'pin', now)
     if (!c.city) return handoff(c, now, 'City unavailable')
     return propose(c, action, { ...a, city: c.city }, now)
@@ -280,11 +322,57 @@ export function operator(c, command, text, now = Date.now()) {
     event(c, 'Desk took over · automation paused', now)
   } else if (c.state !== 'human') throw new Failure(409, 'take_over_first')
   else if (command === 'resume') {
-    c.state = c.replied ? 'active' : 'waiting'
+    reset(c)
+    c.state =
+      c.replied || c.reminded || (c.reminderAt && now >= c.reminderAt) ? 'active' : 'waiting'
     event(c, 'Automation resumed', now)
   } else if (command === 'reply') {
     if (risk.test(text) || /(?:https?:|www\.|@\w+|guarantee)/i.test(text))
       throw new Failure(422, 'unsafe_reply')
+    reset(c)
     send(c, mask(text), now, 'ops')
   } else throw new Failure(400, 'invalid_command')
+}
+
+export async function deskProposal(c, input, io, now = Date.now()) {
+  if (c.state !== 'human' || c.stopped || c.pending || c.resolved)
+    throw new Failure(409, 'take_over_first')
+  const { action } = input
+  if (!policy(c.brand).actions.includes(action)) throw new Failure(422, 'disabled_action')
+  let payload
+  if (action === 'reattempt') {
+    if (
+      typeof input.date !== 'string' ||
+      !validDay(input.date, now) ||
+      !['morning', 'afternoon', 'evening'].includes(input.slot)
+    )
+      throw new Failure(422, 'invalid_slot')
+    payload = { date: input.date, slot: input.slot, note: 'Desk proposal confirmed by customer' }
+  } else if (action === 'address_update') {
+    const line1 = String(input.line1 || '').trim(),
+      landmark = String(input.landmark || '').trim()
+    const pincode = String(input.pincode || '').trim()
+    if (
+      !c.city ||
+      !/\d/.test(line1) ||
+      !/[\p{L}]/u.test(line1) ||
+      !landmark ||
+      line1.length > 160 ||
+      landmark.length > 90 ||
+      !/^[1-9]\d{5}$/.test(pincode)
+    )
+      throw new Failure(422, 'invalid_address')
+    const fields = line1 + ' ' + landmark
+    if (risk.test(fields) || mask(fields) !== fields || /https?:|www\./i.test(fields))
+      throw new Failure(422, 'unsafe_reply')
+    if (!(await io.service(pincode))) throw new Failure(422, 'invalid_pin')
+    event(c, 'PIN serviceable', now)
+    payload = { line1, landmark, city: c.city, pincode }
+  } else if (action === 'prepaid' && c.mode === 'COD') payload = { mode: 'prepaid' }
+  else if (action === 'rto') payload = { reason: 'Customer confirmed return with desk' }
+  else throw new Failure(422, 'disabled_action')
+  reset(c)
+  c.offer = { action, payload, fromDesk: true }
+  event(c, 'Desk requested confirmation · ' + actions[action], now)
+  send(c, say(c, action, detail(c, payload)), now, 'ops')
 }

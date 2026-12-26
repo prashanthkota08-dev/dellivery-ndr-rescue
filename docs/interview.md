@@ -25,6 +25,8 @@ Open a new address chat. Send “House 8, Lake Road, PIN 11001, near Central Sch
 
 **What if the connection drops after commit?**
 
+Demonstrate **New chat → Lose the first write response**. Open [the simulated transport](../src/receipts.mjs) and [the end-to-end test](../tests/journey.test.mjs). Point to the successful insert, the thrown exception, the repeated request key and the duplicate insert that changes no rows.
+
 The database lease serialises turns for one case. The encrypted pending record survives restart. The remote idempotency key stays identical across delivery attempts. The TMS must honour the key. Explain why a retry with a new random key is unsafe. If the result remains uncertain, the desk sees a review case and no success claim.
 
 **What was a bug that testing exposed?**

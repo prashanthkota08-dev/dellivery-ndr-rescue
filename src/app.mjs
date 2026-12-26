@@ -1,7 +1,9 @@
 import { TMS, Failure, digest } from './tms.mjs'
-import { start, receive, flush, tick, operator, event } from './agent.mjs'
-import { seed, simulator, demoEvent } from './demo.mjs'
-import { optOut } from './policy.mjs'
+import { start, receive, flush, tick, operator, event, deskProposal } from './agent.mjs'
+import { seed, demoEvent } from './demo.mjs'
+import { optOut, policy } from './policy.mjs'
+import { demoClient, receipt } from './receipts.mjs'
+import { choices, dates } from './choices.mjs'
 
 const json = (data, status = 200) =>
   Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } })
@@ -32,6 +34,12 @@ const publicCase = ({
   outcome,
   pending,
   created,
+  trace,
+  reminderAt,
+  reviewAt,
+  reminded,
+  dropReceipt,
+  offer,
 }) => ({
   id,
   awb,
@@ -50,6 +58,14 @@ const publicCase = ({
   outcome,
   unverified: !!pending,
   created,
+  trace,
+  reminderAt,
+  reviewAt,
+  reminded,
+  dropReceipt,
+  proposal: offer?.fromDesk ? offer.action : null,
+  allowed: policy(brand).actions.filter((a) => a !== 'prepaid' || mode === 'COD'),
+  dates: dates(),
 })
 
 export function createApp(db, env, transport = fetch) {
@@ -59,14 +75,14 @@ export function createApp(db, env, transport = fetch) {
     return new TMS(key, db, transport)
   }
   function io(c) {
-    const t = c.key ? client(c.key) : simulator
+    const t = c.key ? client(c.key) : demoClient(db, c)
     return {
       service: (pin) => t.service(pin),
       write: (...args) => t.write(...args),
       save: (x) => db.save(x),
     }
   }
-  async function ingest(e, key, demoScope) {
+  async function ingest(e, key, demoScope, settings = {}) {
     if (!e?.awb || !e.ndr_id) throw new Failure(502, 'invalid_event')
     const scope = demoScope || (await scopeFor(key))
     const id = await db.identify(scope, e.awb, e.ndr_id)
@@ -81,6 +97,10 @@ export function createApp(db, env, transport = fetch) {
     }
     if (await db.get('stop:' + contact)) e = { ...e, opted_out: true }
     const c = { ...start(e, id), key, scope, contact }
+    const delay = demoScope && settings.fast ? 15000 : db.delay
+    c.reminderAt = c.created + delay
+    c.reviewAt = c.reminderAt + delay
+    c.dropReceipt = !!(demoScope && settings.dropReceipt)
     await db.save(c, true)
     return c
   }
@@ -102,6 +122,21 @@ export function createApp(db, env, transport = fetch) {
       return total
     })
   }
+  // Bound each visitor request to 10 conversations to fit the Worker query budget.
+  // Save both positions so a failed import can resume without skipping a page.
+  async function importBatch(key, scope) {
+    const k = 'import:' + scope
+    return db.locked(k, async () => {
+      const { page, offset } = JSON.parse((await db.get(k)) || '{"page":1,"offset":0}')
+      const { items, next } = await client(key).page(page)
+      const batch = items.slice(offset, offset + 10)
+      for (const e of batch) await ingest(e, key)
+      const more = offset + batch.length < items.length
+      const cursor = more ? { page, offset: offset + batch.length } : { page: next || 1, offset: 0 }
+      await db.put(k, JSON.stringify(cursor))
+      return { events: batch.length, more: more || !!next }
+    })
+  }
   async function update(id, fn, scope = null) {
     return db.locked(id, async () => {
       const c = await db.read(id)
@@ -116,10 +151,34 @@ export function createApp(db, env, transport = fetch) {
       return result
     })
   }
+  async function readCurrent(id, scope) {
+    const row = await db.read(id)
+    if (!row || (scope && scope !== row.scope)) throw new Failure(404, 'unknown_conversation')
+    if (
+      !row.stopped &&
+      ((row.state === 'waiting' &&
+        Date.now() >=
+          (row.reminded
+            ? row.reviewAt || row.reminded + db.delay
+            : row.reminderAt || row.created + db.delay)) ||
+        (await db.get('stop:' + row.contact)))
+    ) {
+      return update(
+        id,
+        async (c) => {
+          tick(c, Date.now(), db.delay)
+          return c
+        },
+        scope,
+      )
+    }
+    return row
+  }
   async function inbound(id, text, scope) {
     return update(
       id,
       async (c) => {
+        if (!optOut(text)) tick(c, Date.now(), db.delay)
         const n = c.messages.length
         if (optOut(text)) await db.put('stop:' + c.contact, 1)
         await receive(c, text, io(c))
@@ -179,9 +238,14 @@ export function createApp(db, env, transport = fetch) {
     if (chat) {
       const id = chat[1]
       if (post) return json(await inbound(id, requireValue(body.text, 1500)))
-      const c = await db.read(id)
-      if (!c) throw new Failure(404, 'unknown_conversation')
-      return json({ brand: c.brand, messages: c.messages, state: c.state, stopped: c.stopped })
+      const c = await readCurrent(id)
+      return json({
+        brand: c.brand,
+        messages: c.messages,
+        state: c.state,
+        stopped: c.stopped,
+        choices: choices(c),
+      })
     }
     if (env.OPS_TOKEN && req.headers.get('authorization') !== 'Bearer ' + env.OPS_TOKEN)
       throw new Failure(401, 'operator_required')
@@ -205,6 +269,7 @@ export function createApp(db, env, transport = fetch) {
       })
     }
     if (path === '/api/ops/poll' && post) {
+      if (visitor) return json(await importBatch(visitor, scope))
       if (!live) throw new Failure(409, 'demo_mode')
       return json({ events: await poll() })
     }
@@ -214,7 +279,17 @@ export function createApp(db, env, transport = fetch) {
       const e = demoEvent(i, Date.now())
       e.awb = 'DLV' + Date.now().toString().slice(-10)
       e.ndr_id = crypto.randomUUID()
-      return json({ id: (await ingest(e, null, scope)).id })
+      if (['en', 'hi', 'ta', 'hinglish'].includes(body.lang))
+        e.customer.preferred_language = body.lang
+      if (['boAt', 'Wakefit', 'COD Demo', 'Mamaearth'].includes(body.brand)) e.brand = body.brand
+      return json({
+        id: (
+          await ingest(e, null, scope, {
+            fast: body.scenario === 'quiet',
+            dropReceipt: body.scenario === 'lost',
+          })
+        ).id,
+      })
     }
     const ops = path.match(/^\/api\/ops\/([\w-]+)$/)
     if (ops) {
@@ -224,15 +299,20 @@ export function createApp(db, env, transport = fetch) {
           await update(
             id,
             async (c) => {
-              operator(c, body.command, body.command === 'reply' ? requireValue(body.text) : '')
+              tick(c, Date.now(), db.delay)
+              if (body.command === 'verify') return receipt(db, c, c.key ? client(c.key) : null)
+              if (body.command === 'propose') await deskProposal(c, body, io(c))
+              else
+                operator(c, body.command, body.command === 'reply' ? requireValue(body.text) : '')
               return publicCase(c)
             },
             scope,
           ),
         )
-      const c = await db.read(id)
-      if (!c || c.scope !== scope) throw new Failure(404, 'unknown_conversation')
-      return json(publicCase(c))
+      const c = await readCurrent(id, scope)
+      const result = publicCase(c)
+      if (!c.key && c.trace?.length) result.receipt = await receipt(db, c)
+      return json(result)
     }
     throw new Failure(404, 'not_found')
   }

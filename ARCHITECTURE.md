@@ -19,7 +19,7 @@ flowchart TD
   TMS -->|Response| Writer
   Writer -->|Receipt or uncertainty| DB
   DB -->|Summary and timeline| Desk["Ops console"]
-  Desk -->|Take over or resume| Agent
+  Desk -->|Take over, propose or resume| Agent
   Timer["Due job check"] -->|One reminder, handoff, retry| Agent
   Agent -->|Reply| Customer
 ```
@@ -35,7 +35,8 @@ See [schema.sql](schema.sql) and [src/store.mjs](src/store.mjs).
 | `cases` | `id` primary key, `scope`, `contact`, `updated`, `due` | Derive a stable case ID, isolate tenants, suppress contact across shipments and find due work |
 | `cases.summary` | AWB, initials for sandbox recipients, brand, city, reason, state, action, timestamps, counts | List and calculate operational measures without decrypting every chat |
 | `cases.body` | AES-GCM ciphertext with random IV and case ID as associated data | Holds transcript, state, draft, proposal, pending payload, outcome, timeline and tenant key |
-| `kv` | `cursor:`, `lock:`, `rate:`, `stop:` and `seed:` keys | Resume a page, serialise a turn, enforce a rolling minute, persist contact suppression, initialise demo once |
+| `kv` | `cursor:`, `import:`, `lock:`, `rate:`, `stop:` and `seed:` keys | Resume a sweep or a ten-record desk import, serialise a turn, enforce a rolling minute, persist contact suppression and initialise a demo once |
+| `kv` demo receipts | `effect:` plus case and request key, action, payload digest and time | Count stored effects separately from client attempts. Only the simulator uses these records |
 
 An evaluation tenant is scoped by a digest of the API key. A demo scope uses a random browser identifier. The contact identifier incorporates tenant and phone, with AWB as a fallback if no phone exists. The phone is not copied from the NDR to the chat object. Keep `STORAGE_SECRET` stable and separate from the database in production. Authenticated operators may need corrected addresses in the transcript. No third-party model receives the conversation.
 
@@ -66,6 +67,12 @@ sequenceDiagram
 ```
 
 The automated fault test models a server that records the first write and drops its response. It checks one remote effect and one success message after concurrent confirmations. Remote deduplication depends on the sandbox honouring its published header contract.
+
+In the public drill, [the simulated transport](src/receipts.mjs) commits its own receipt before throwing. The regular TMS client retries. The simulator checks the payload digest on a matching key. Only a demo scope without credentials can select this path. The real tenant view reads the shipment independently. Matching timeline events can include older NDRs, so counts alone cannot prove exactly one effect for a particular request.
+
+The desk can pause automation and send a structured proposal. The same slot, brand and PIN checks apply. A free-text operator reply withdraws a pending desk question. A non-affirmative customer reply also withdraws it. Confirmation uses the shared durable writer. STOP overrides both paths. Customer buttons send ordinary text to the same handler used by typed messages.
+
+The pull inbox stores both deadlines on ingestion. Reading a case after a quiet period catches up the reminder and handoff in order under a lease. The timeline shows their effective deadlines. Wall-clock delivery outside the browser would require an outbound provider and an unattended worker.
 
 ## Trade-offs and limits
 

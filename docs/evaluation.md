@@ -26,11 +26,14 @@ The replay produced 820 outbound messages, 21 silence escalations and 183 provis
 ## Reliability checks
 
 - `node scripts/pilot.mjs <pilot-directory>` passed two complete scans, 80 pages of 50 events, 2,000 unique conversations and zero duplicate greetings. It skips elapsed rate-limit waits. The separate limiter test checks expiry.
-- `npm test` exercises headers, payloads, explicit confirmation, ambiguous dates, concurrent confirmation, a committed write whose response is lost, recovery, opt-out across shipments, serviceability, takeover, tenant separation and encrypted storage.
-- The cookie-free public check in `scripts/check-live.mjs` exercised six synthetic shipments. It covered rejected slots, a repeated confirmation, PIN correction, Hindi and Tamil replies, refusal, abuse, takeover, STOP and metric reconciliation. These are simulated outcomes.
+- `npm test` passed 34 tests covering headers, payloads, consent, ambiguous dates, concurrent confirmation, a committed write whose response is lost, recovery, opt-out across shipments, serviceability, takeover, tenant separation and encrypted storage.
+- The cookie-free public check in [scripts/check-live.mjs](../scripts/check-live.mjs) passed nine synthetic journeys on 26 December 2026. It covered rejected slots, a repeated confirmation, PIN correction, Hindi and Tamil replies, refusal, abuse, takeover, STOP and metric reconciliation. The last three cases exercise one stored effect after two attempts, a rejected operator proposal followed by new consent, and a single reminder with handoff by the 30-second demo deadline. The same suite passed on the local Node server.
+- The first deployed receipt view returned HTTP 500 even though chat had succeeded. Replacing a database wildcard search with indexed point reads fixed it. A browser check of the Hindi flow showed one customer confirmation and two attempts sharing the same reference in Shipment details. These receipts belong to the simulator.
 - A diagnostic comparison found an initial Worker fetch error. After binding the native transport correctly, an invalid test key produced the same 401 from the public eval route and the sandbox. This establishes outbound connectivity and error propagation only.
 - The sandbox documentation responded, but `POST /v1/sandbox/tenants` repeatedly returned `500 INTERNAL`. No successful remote write or real serviceability response is claimed. Run the smoke script with an existing disposable tenant or after the endpoint recovers.
 
 ## Additional cases outside the sample pack
 
 The initial 300-case result missed a payment negation that led to a return offer, a rejected date that could still be confirmed, competing dates, a landmark after a PIN, and some opt-out phrasings. Those examples informed the fixes and now run as regression tests in `tests/field.test.mjs`. They are no longer blind tests. The next quality check should use previously unseen conversations with independent labels.
+
+The [journey tests](../tests/journey.test.mjs) additionally exercise all four quick-reply languages across three failure reasons, Sunday rollover, operator policy and correction handling, a long idle interval, and a paginated tenant import under a fake transport. The import test checks batches of 10, 3, 2 and 10 with 15 unique cases and one opening message each after a rescan.

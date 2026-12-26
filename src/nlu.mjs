@@ -200,7 +200,8 @@ export function schedule(t, now) {
   }
   let slot
   if (/morning|mrng|suba+h?|saver[ea]|सुबह|सवेरे|காலை|\b\d{1,2}\s*am\b/i.test(s)) slot = 'morning'
-  if (/afternoon|noon|d[ou]p[ae]?h?a?r|दोपहर|மதிய|\b[1-4]\s*pm\b/i.test(s)) slot = 'afternoon'
+  if (/afternoon|noon|d[ou]p[ae]?h?a?r|दोपहर|மதிய|\b(?:[1-4]|12)\s*pm\b/i.test(s))
+    slot = 'afternoon'
   if (/evening|evng|tonight|sha+m|sham|शाम|மாலை|சாயங்கால|\b[5-9]\s*pm\b/i.test(s)) slot = 'evening'
   // A negation or competing days invalidate any date already held in the draft.
   const dates =
@@ -213,6 +214,9 @@ export function schedule(t, now) {
       s,
     )
   const rejectSlot =
+    /(?:midnight|late night|\bnight\b|raat ko|रात में|நள்ளிரவு)|\b(?:1[01]|0)\s*pm\b|\b(?:[0-5]|12)\s*am\b/i.test(
+      s,
+    ) ||
     /(?:not|except|don't want|can't do) (?:the |in the )?(?:morning|evening|afternoon)|(?:subah|shaam|dopahar) (?:nahi|nhi)|(?:सुबह|शाम|दोपहर) नहीं|(?:காலை|மாலை|மதியம்) வேண்டாம்/i.test(
       s,
     )
