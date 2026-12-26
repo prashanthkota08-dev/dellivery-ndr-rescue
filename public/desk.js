@@ -423,30 +423,91 @@ async function refresh() {
   renderList()
   await loadThread()
 }
+let shownOffer = null,
+  typingOffer
+let calendarDay, lastQuestion, lastChat
+const chatCopy = {
+  en: [
+    'Type a message',
+    'Chat closed · STOP to opt out',
+    'You opted out of messages.',
+    'Delivery support',
+    'The proposal changed. Check the latest message and confirm again.',
+  ],
+  hi: [
+    'संदेश लिखें',
+    'चैट बंद है · संदेश रोकने के लिए STOP',
+    'आपने संदेश बंद कर दिए हैं।',
+    'डिलीवरी सहायता',
+    'प्रस्ताव बदल गया है। नया संदेश पढ़कर फिर से पुष्टि करें।',
+  ],
+  hinglish: [
+    'Message likhein',
+    'Chat band hai · opt-out ke liye STOP',
+    'Ab aapko message nahi aayenge.',
+    'Delivery support',
+    'Details badal gayi hain. Naya message padhkar phir confirm karein.',
+  ],
+  ta: [
+    'செய்தியை உள்ளிடவும்',
+    'முடிந்தது · நிறுத்த STOP',
+    'செய்திகளை நிறுத்திவிட்டீர்கள்.',
+    'டெலிவரி உதவி',
+    'விவரங்கள் மாறியுள்ளன. புதிய செய்தியைப் படித்து மீண்டும் உறுதிப்படுத்தவும்.',
+  ],
+}
+function renderOptions(c) {
+  const slots = c.choices.filter((b) => b.day)
+  const other = c.choices.filter((b) => !b.day)
+  const option = (text, label) =>
+    `<button data-offer="${h(c.offerVersion)}" data-choice="${h(text)}">${h(label)}</button>`
+  let menu = other.map((b) => option(b.text, b.label)).join('')
+  if (slots.length) {
+    const key = c.messages.length + '-' + slots[0].day
+    if (lastQuestion !== key || !c.dates.includes(calendarDay)) calendarDay = slots[0].day
+    lastQuestion = key
+    const fmt = new Intl.DateTimeFormat({ hi: 'hi-IN', ta: 'ta-IN' }[c.lang] || 'en-IN', {
+      timeZone: 'Asia/Kolkata',
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+    })
+    menu += `<div class="days">${c.dates.map((day) => `<button aria-pressed="${day === calendarDay}" data-day="${h(day)}">${h(fmt.format(new Date(day + 'T00:00Z')))}</button>`).join('')}</div>`
+    menu += slots.map((b) => option(calendarDay + ' ' + b.slot, b.slot)).join('')
+  }
+  set('choices', menu)
+}
+document.addEventListener('input', (e) => {
+  if (!customer || e.target.form?.id !== 'composer') return
+  if (!e.target.value.trim()) typingOffer = undefined
+  else if (typingOffer === undefined) typingOffer = shownOffer
+})
 async function phone() {
+  const ticket = ++version
   const c = await api('chat/' + customer)
+  if (ticket !== version) return
+  shownOffer = c.offerVersion
+  lastChat = c
+  const copy = chatCopy[c.lang] || chatCopy.en
   if (!$('thread')) {
     set(
       'root',
-      `<div class="phone"><section><div class="phoneTop"><img width="40" src="/logo.svg" alt=""><div><strong>Dellivery</strong><small>${h(c.brand)} · Delivery support</small></div>${ic('BadgeCheck')}</div><div class="thread" id="thread" aria-live="polite"></div><div id="choices"></div><div id="phoneFoot"></div></section></div>`,
+      `<div class="phone"><section><div class="phoneTop"><img width="40" src="/logo.svg" alt=""><div><strong>Dellivery</strong><small id="chatBrand"></small></div>${ic('BadgeCheck')}</div><div class="thread" id="thread" aria-live="polite"></div><div id="choices"></div><div id="phoneFoot"></div></section></div>`,
     )
   }
-  set(
-    'choices',
-    (c.choices || [])
-      .map((b) => `<button data-choice="${h(b.text)}">${h(b.label)}</button>`)
-      .join(''),
-  )
+  set('chatBrand', h(c.brand) + ' · ' + copy[3])
+  document.documentElement.lang = { hi: 'hi', ta: 'ta', hinglish: 'hi-Latn' }[c.lang] || 'en'
+  renderOptions(c)
   updateBubbles(c, true)
   const mode = c.stopped ? 'stopped' : closed(c) ? 'closed' : 'open'
-  if ($('phoneFoot').dataset.mode !== mode) {
+  if ($('phoneFoot').dataset.mode !== mode + '-' + c.lang) {
     set(
       'phoneFoot',
       c.stopped
-        ? '<div class="empty">You opted out of messages.</div>'
-        : compose(mode === 'closed' ? 'Chat closed · send STOP to opt out' : 'Type a message'),
+        ? '<div class="empty">' + copy[2] + '</div>'
+        : compose(mode === 'closed' ? copy[1] : copy[0]),
     )
-    $('phoneFoot').dataset.mode = mode
+    $('phoneFoot').dataset.mode = mode + '-' + c.lang
   }
 }
 function modal(title, form, content, submit) {
@@ -518,6 +579,13 @@ function proposeFix(c) {
   show()
 }
 function report(e) {
+  if (customer && e.message === 'offer_changed') {
+    $('composer')?.reset()
+    typingOffer = undefined
+    toast((chatCopy[lastChat?.lang] || chatCopy.en)[4])
+    phone().catch(report)
+    return
+  }
   if ($('dialog').open) {
     const notice = document.createElement('p')
     notice.className = 'formError'
@@ -569,9 +637,19 @@ document.addEventListener('click', async (e) => {
   if (!b || busy) return
   const cmd = b.dataset.do
   try {
+    if (customer && b.dataset.day) {
+      calendarDay = b.dataset.day
+      renderOptions(lastChat)
+      return
+    }
     if (customer && b.dataset.choice) {
       busy = true
-      await api('chat/' + customer, { text: b.dataset.choice })
+      await api('chat/' + customer, {
+        text: b.dataset.choice,
+        offerVersion: b.dataset.offer || null,
+      })
+      $('composer')?.reset()
+      typingOffer = undefined
       await refresh()
       return
     }
@@ -782,7 +860,9 @@ document.addEventListener('submit', async (e) => {
       await api(customer ? 'chat/' + customer : 'ops/' + selected, {
         text: d.text,
         command: 'reply',
+        ...(customer ? { offerVersion: typingOffer === undefined ? shownOffer : typingOffer } : {}),
       })
+      typingOffer = undefined
       form.reset()
     }
     if (form.id === 'login') {

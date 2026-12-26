@@ -4,6 +4,8 @@
 
 This pilot handles failed COD deliveries through a WhatsApp-style web chat. The public desk shows synthetic shipments isolated by browser. **New chat** starts a scenario. **Customer chat** opens the other side. Use **Take over** to pause the agent. The **Demo data** control connects to an existing sandbox tenant. Enter the key alone to inspect its eval conversations, or include an open AWB to start a new one. Use test data only.
 
+**Release status** — The public link currently serves version 5. This source includes a pending update with an interactive day selector, improved handling of negation and address corrections, and web confirmation tied to the proposal displayed. Run locally to test those additions. [Verification details](docs/evaluation.md) distinguish local checks from public checks.
+
 For a guided code review, use the [20-minute walkthrough](docs/interview.md).
 
 ## Try a failed write in one minute
@@ -106,11 +108,11 @@ flowchart LR
 npm test
 node scripts/pilot.mjs /path/to/unpacked-pilot
 node scripts/eval.mjs /path/to/unpacked-pilot
-node scripts/check-live.mjs https://dellivery-ndr-rescue-desk.almondmarshmallow16.chatgpt.site
+node scripts/check-live.mjs http://127.0.0.1:8787
 node scripts/smoke.mjs http://127.0.0.1:8787
 ```
 
-The last two commands need eval enabled. The public acceptance test creates a fresh anonymous demo queue, tests nine synthetic shipments and sends no real TMS writes. Allow about a minute for the no-reply timer. The smoke test creates an isolated sandbox tenant unless `SMOKE_TMS_KEY` is set and **changes one test shipment**. Use a disposable tenant. If tenant creation is unavailable, the other suites still work.
+The last two commands need eval enabled. The acceptance test creates a fresh anonymous demo queue, tests eleven synthetic shipments and sends no real TMS writes. Run it against the matching source version. The current public version lacks the stale-tab guard. For local testing, run `node scripts/check-live.mjs http://127.0.0.1:8787` against a server with eval enabled. Allow about a minute for the no-reply timer. CI runs this as a separate HTTP check. The smoke test creates an isolated sandbox tenant unless `SMOKE_TMS_KEY` is set and **changes one test shipment**. Use a disposable tenant. If tenant creation is unavailable, the other suites still work.
 
 For Docker, build with `docker build -t ndr-rescue .` and run `docker run --rm -p 127.0.0.1:8787:8787 -v rescue-data:/data -e ENABLE_EVAL=1 ndr-rescue`. Put TLS in front for public service. The Node process checks due jobs every five seconds. The published demo uses the same application through `worker.mjs` with D1, `schema.sql`, secret bindings and the files in `public/`. The Sites wrapper serves those files and executes due jobs on API traffic. For unattended service use the Node process or register the Worker scheduled handler with a one-minute cron. A dedicated live feed should use the Node deployment for the full polling loop.
 

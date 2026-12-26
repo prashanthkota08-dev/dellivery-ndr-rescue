@@ -5,6 +5,7 @@ import { localStore } from '../src/local.mjs'
 import { demoEvent, simulator } from '../src/demo.mjs'
 import { receive, start } from '../src/agent.mjs'
 import { choices, dates } from '../src/choices.mjs'
+import { ist } from '../src/schedule.mjs'
 
 async function setup(t, options = {}) {
   const db = localStore(':memory:', crypto.randomUUID())
@@ -23,11 +24,44 @@ async function setup(t, options = {}) {
     return res.json()
   }
   const { id } = await api('ops/demo', { reason: 0, ...options })
-  const chat = (text) => api('chat/' + id, text ? { text } : null)
+  const chat = async (text) =>
+    api('chat/' + id, text ? { text, offerVersion: (await api('chat/' + id)).offerVersion } : null)
   const ops = (command, fields = {}, status = 200) =>
     api('ops/' + id, command ? { command, ...fields } : null, status)
   return { app, db, id, api, chat, ops }
 }
+test('each displayed date and localised slot works across a week spanning New Year', async () => {
+  let accepted = 0
+  const base = Date.parse('2026-12-28T01:00Z')
+  for (let day = 0; day < 7; day++) {
+    const clock = base + day * 86400000
+    const allowed = dates(clock)
+    for (let offset = 0; offset <= 3; offset++) {
+      const date = ist(clock, offset)
+      const sunday = new Date(date + 'T00:00Z').getUTCDay() === 0
+      assert.equal(allowed.includes(date), !sunday)
+      if (sunday) continue
+      for (const lang of ['en', 'hi', 'hinglish', 'ta']) {
+        const e = demoEvent(0, clock)
+        e.customer.preferred_language = lang
+        for (const [i, name] of ['morning', 'afternoon', 'evening'].entries()) {
+          const c = start(e, 'matrix', clock)
+          const text = date + ' ' + choices(c, clock)[i].slot
+          await receive(c, text, simulator, clock)
+          assert.equal(c.outcome, null)
+          assert.equal(c.offer.payload.date, date)
+          assert.equal(c.offer.payload.slot, name)
+          await receive(c, choices(c, clock)[0].text, simulator, clock)
+          assert.equal(c.outcome.payload.slot, name)
+          assert.equal(c.outcome.payload.date, date)
+          assert.equal(c.lang, lang)
+          accepted++
+        }
+      }
+    }
+  }
+  assert.equal(accepted, 288)
+})
 test('losing a successful response retries once with the same reference and one durable change', async (t) => {
   const { chat, ops } = await setup(t, { scenario: 'lost', lang: 'ta' })
   const initial = await chat()
@@ -63,6 +97,24 @@ test('handoff supports explicit consent, a correction invalidates the previous q
   await chat('yes please')
   assert.equal((await ops()).outcome.payload.slot, 'evening')
   assert.equal((await ops('verify')).effects, 1)
+})
+test('a delayed yes from an old browser tab cannot confirm a different proposal', async (t) => {
+  const { chat, api, ops, id } = await setup(t)
+  const first = (await chat()).choices[0]
+  await chat(first.text)
+  const previous = await chat()
+  await ops('takeover')
+  await ops('propose', { action: 'rto' })
+  const newer = await chat()
+  assert.notEqual(previous.offerVersion, newer.offerVersion)
+  for (const offerVersion of [previous.offerVersion, null, undefined]) {
+    const res = await api('chat/' + id, { text: 'yes', offerVersion }, 409)
+    assert.equal(res.error, 'offer_changed')
+  }
+  assert.equal((await ops('verify')).effects, 0)
+  assert.equal((await ops()).proposal, 'rto')
+  await api('chat/' + id, { text: 'STOP', offerVersion: previous.offerVersion })
+  assert.deepEqual((await ops('verify')).actions, ['opt_out'])
 })
 test('operator PIN, brand rules, STOP and desk boundaries all gate changes', async (t) => {
   const { id, api, ops, chat } = await setup(t, { reason: 1, brand: 'COD Demo' })

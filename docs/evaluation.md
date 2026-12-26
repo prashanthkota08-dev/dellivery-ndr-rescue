@@ -26,13 +26,26 @@ The replay produced 820 outbound messages, 21 silence escalations and 183 provis
 ## Reliability checks
 
 - `node scripts/pilot.mjs <pilot-directory>` passed two complete scans, 80 pages of 50 events, 2,000 unique conversations and zero duplicate greetings. It skips elapsed rate-limit waits. The separate limiter test checks expiry.
-- `npm test` passed 34 tests covering headers, payloads, consent, ambiguous dates, concurrent confirmation, a committed write whose response is lost, recovery, opt-out across shipments, serviceability, takeover, tenant separation and encrypted storage.
+- `npm test` passed 70 tests locally, including the 34 additional customer scenarios below. The suite checks headers, payloads, consent, ambiguous dates, concurrent confirmation, a committed write whose response is lost, recovery, opt-out across shipments, serviceability, takeover, tenant separation and encrypted storage.
+- The updated HTTP suite passed eleven journeys against the local Node server. It adds a rejected return with a 24-hour delivery time, a disputed PIN corrected with Hindi digits and a stale confirmation check. These additions are awaiting publication.
 - The cookie-free public check in [scripts/check-live.mjs](../scripts/check-live.mjs) passed nine synthetic journeys on 26 December 2026. It covered rejected slots, a repeated confirmation, PIN correction, Hindi and Tamil replies, refusal, abuse, takeover, STOP and metric reconciliation. The last three cases exercise one stored effect after two attempts, a rejected operator proposal followed by new consent, and a single reminder with handoff by the 30-second demo deadline. The same suite passed on the local Node server.
 - The first deployed receipt view returned HTTP 500 even though chat had succeeded. Replacing a database wildcard search with indexed point reads fixed it. A browser check of the Hindi flow showed one customer confirmation and two attempts sharing the same reference in Shipment details. These receipts belong to the simulator.
 - A diagnostic comparison found an initial Worker fetch error. After binding the native transport correctly, an invalid test key produced the same 401 from the public eval route and the sandbox. This establishes outbound connectivity and error propagation only.
 - The sandbox documentation responded, but `POST /v1/sandbox/tenants` repeatedly returned `500 INTERNAL`. No successful remote write or real serviceability response is claimed. Run the smoke script with an existing disposable tenant or after the endpoint recovers.
 
 ## Additional cases outside the sample pack
+
+[34 additional scenarios](../tests/edge.test.mjs) target mistakes identified during exploratory testing. The previous release passed 7 of 34 on this deliberately difficult set. After fixes the local build passed 34 of 34. This comparison measures regression coverage on known failures. It cannot predict hidden-test accuracy.
+
+| Risk | Example | Expected behaviour |
+| --- | --- | --- |
+| Returning a wanted order | “Don’t send it back, I’ll take it tomorrow morning” | Offer a delivery, wait for explicit agreement |
+| Reusing a rejected address | “That’s the wrong PIN” followed by “yes” | Keep the street and landmark, request the missing PIN, no write |
+| Booking an unavailable slot | “I can’t make it tomorrow morning” | Discard the disputed window and ask again |
+| Unrelated recipient | “Wrong number” | Pause the case for the desk and show no shipment details in the reply |
+| A delayed confirmation | An operator replaces a delivery proposal with a return in a second tab | Reject the stale web confirmation and leave the new action uncommitted |
+
+The stale browser case runs separately in [journey tests](../tests/journey.test.mjs). The date-picker test checks 288 combinations across a week spanning New Year. It covers four languages, three slots, all eligible dates and the Sunday exclusion. Each combination requires no write before confirmation and the correct date and slot afterwards.
 
 The initial 300-case result missed a payment negation that led to a return offer, a rejected date that could still be confirmed, competing dates, a landmark after a PIN, and some opt-out phrasings. Those examples informed the fixes and now run as regression tests in `tests/field.test.mjs`. They are no longer blind tests. The next quality check should use previously unseen conversations with independent labels.
 

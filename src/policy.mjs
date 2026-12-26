@@ -26,13 +26,28 @@ export function optOut(raw) {
     /\b(?:do not|don't|dont|never) (?:contact|text|message|send (?:me )?(?:any |more )*(?:messages?|texts?))\b|\bstop (?:messaging|texting|sending|contacting|messages?)\b/i.test(
       s,
     ) ||
-    /(?:message|msg|sms)s? (?:bhejna )?(?:band (?:karo|kar do)|mat (?:karo|bhej))|(?:मैसेज|संदेश) (?:भेजना )?(?:बंद|मत)|நிறுத்து|செய்தி அனுப்ப வேண்டாம்/i.test(
+    /(?:message|msg|sms|whatsapp)s? (?:bhejna )?(?:band (?:karo|kar do)|mat (?:kar|bhej))|(?:मैसेज|संदेश|मेसेज) (?:भेजना )?(?:बंद|मत)|நிறுத்து|செய்தி அனுப்ப வேண்டாம்/i.test(
       s,
     )
   )
 }
+export function digits(s) {
+  // Devanagari, Tamil and full-width digits need the same PIN and masking rules.
+  return s.replace(/[०-९௦-௯０-９]/gu, (ch) =>
+    String(ch.charCodeAt(0) - (ch >= '０' ? 0xff10 : ch >= '௦' ? 0xbe6 : 0x966)),
+  )
+}
+export function customerText(text) {
+  return mask(
+    text
+      .trim()
+      .normalize('NFC')
+      .replace(/[’‘]/g, "'")
+      .replace(/[\u200B-\u200D\uFEFF]/g, ''),
+  ).trim()
+}
 export function mask(s) {
-  return s
+  return digits(s)
     .replace(/(?:\+?91[ -]?)?(?:\d[ -]?){10,12}(?!\d)/g, '[phone]')
     .replace(/[\w.+-]+@[\w.-]+/g, '[contact]')
 }

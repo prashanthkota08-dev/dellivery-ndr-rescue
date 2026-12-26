@@ -42,7 +42,7 @@ export function choices(c, now = Date.now()) {
     }).format(new Date(day + 'T00:00Z'))
     for (const key of ['morning', 'afternoon', 'evening']) {
       const slot = say(c, key)
-      result.push(button(day + ' ' + slot, pretty + ' · ' + slot))
+      result.push({ ...button(day + ' ' + slot, pretty + ' · ' + slot), day, slot })
     }
   }
   return result

@@ -33,6 +33,10 @@ The database lease serialises turns for one case. The encrypted pending record s
 
 A payment negation such as “I don’t want to pay online” matched the broad return rule. Payment refusal is now evaluated separately. A slot correction such as “not tomorrow” clears the proposed date so a later “yes” cannot book it. Run `node --test tests/field.test.mjs`. Explain why all supplied samples passed even before these errors were found.
 
+**Could a single write still be the wrong write?**
+
+Yes. Imagine a customer reading a morning delivery proposal on a phone. An operator replaces the proposal with a return while the customer types “yes”. The web client keeps the version the customer saw. The server compares it under the case lock and rejects stale consent. The eval contract carries only text and assumes ordered turns. The request key solves a different problem once the customer has consented. It prevents a duplicate effect if a successful write loses its response. Demonstrate both cases with `node --test tests/journey.test.mjs`.
+
 **How do you prevent outreach after STOP?**
 
 The contact key is derived per tenant. STOP is checked before normal decisions and human takeover. Only one acknowledgement is sent. New NDRs for the same contact are suppressed. If no phone is present, only the AWB fallback is available. A production rollout needs reliable contact identity and cross-case coordination for simultaneous requests.

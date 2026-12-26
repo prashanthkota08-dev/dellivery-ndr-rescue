@@ -835,6 +835,27 @@ dialog input {
 #choices button:hover {
   background: #dcf9ef;
 }
+#choices .days {
+  flex-basis: 100%;
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+#choices .days button {
+  padding: 7px 10px;
+  font-size: 0.8rem;
+  border-radius: 10px;
+}
+#choices .days button[aria-pressed='true'] {
+  color: white;
+  background: #095d50;
+  border-color: #095d50;
+}
+#choices button:focus-visible {
+  outline: 3px solid #2f78bc;
+  outline-offset: 2px;
+}
 .chatFoot a {
   color: #086858;
   font-weight: 600;

@@ -1,4 +1,4 @@
-import { policy, mask, risk, optOut } from './policy.mjs'
+import { policy, mask, risk, optOut, customerText } from './policy.mjs'
 import { say, intro } from './copy.mjs'
 import { language, confirmed, negative, intent, validDay, schedule, parseAddress } from './nlu.mjs'
 import { Failure } from './tms.mjs'
@@ -108,7 +108,7 @@ function handoff(c, now, label) {
 function propose(c, action, payload, now) {
   if (!policy(c.brand).actions.includes(action) || (action === 'prepaid' && c.mode !== 'COD'))
     return handoff(c, now, 'Action outside brand policy')
-  c.offer = { action, payload }
+  c.offer = { action, payload, version: crypto.randomUUID() }
   c.phase = action
   c.state = 'confirm'
   event(c, 'Awaiting confirmation · ' + actions[action], now)
@@ -165,13 +165,7 @@ async function submit(c, io, now, op) {
 }
 export async function receive(c, text, io, now = Date.now()) {
   if (c.stopped) return
-  const t = mask(
-    text
-      .trim()
-      .normalize('NFC')
-      .replace(/[’‘]/g, "'")
-      .replace(/[\u200B-\u200D\uFEFF]/g, ''),
-  )
+  const t = customerText(text)
   const lang = language(t, c.lang)
   const p = policy(c.brand)
   c.lang = p.languages.includes(lang) ? lang : c.lang
@@ -217,6 +211,12 @@ export async function receive(c, text, io, now = Date.now()) {
     event(c, 'Abuse · chat closed', now)
     return
   }
+  if (who === 'dispute') {
+    reset(c)
+    c.state = 'review'
+    event(c, 'Recipient or delivery disputed · needs review', now)
+    return reply(c, 'dispute', now)
+  }
   if (who === 'ops') return handoff(c, now, 'Customer requested support')
   if (risk.test(t) || who === 'redirect') {
     reset(c)
@@ -231,7 +231,7 @@ export async function receive(c, text, io, now = Date.now()) {
     }
     if (!p.actions.includes(action)) return handoff(c, now, 'Action no longer enabled')
     event(c, 'Customer confirmed · ' + actions[action], now)
-    return submit(c, io, now, c.offer)
+    return submit(c, io, now, { action, payload })
   }
   if (c.offer && negative(t)) {
     reset(c)
@@ -248,6 +248,16 @@ export async function receive(c, text, io, now = Date.now()) {
     return reply(c, 'paused', now)
   }
   const { date, slot, rejectDay, rejectSlot } = schedule(t, now)
+  if (
+    who === 'rto' &&
+    (date ||
+      slot ||
+      /(?:please|still|want to)\s+(?:deliver|receive|keep)|फिर से भेज|மீண்டும் அனுப்ப/i.test(t))
+  ) {
+    reset(c)
+    event(c, 'Conflicting delivery and return instructions', now)
+    return reply(c, 'redirect', now)
+  }
   let action = who
   if (rejectDay || rejectSlot) action = 'reattempt'
   if (!action && (date || slot)) action = 'reattempt'
@@ -267,13 +277,7 @@ export async function receive(c, text, io, now = Date.now()) {
   if (action === 'rto') return propose(c, action, { reason: 'Customer confirmed return' }, now)
   if (action === 'prepaid') return propose(c, action, { mode: 'prepaid' }, now)
   if (action === 'reattempt') {
-    const multiple =
-      [
-        /morning|subah|सुबह|காலை/i,
-        /afternoon|dopahar|दोपहर|மதிய/i,
-        /evening|sha+m|शाम|மாலை/i,
-      ].filter((re) => re.test(t)).length > 1
-    if (multiple || rejectSlot) delete c.draft.slot
+    if (rejectSlot) delete c.draft.slot
     else if (slot) c.draft.slot = slot
     if (rejectDay) delete c.draft.date
     else if (date) c.draft.date = date
@@ -372,7 +376,7 @@ export async function deskProposal(c, input, io, now = Date.now()) {
   else if (action === 'rto') payload = { reason: 'Customer confirmed return with desk' }
   else throw new Failure(422, 'disabled_action')
   reset(c)
-  c.offer = { action, payload, fromDesk: true }
+  c.offer = { action, payload, fromDesk: true, version: crypto.randomUUID() }
   event(c, 'Desk requested confirmation · ' + actions[action], now)
   send(c, say(c, action, detail(c, payload)), now, 'ops')
 }

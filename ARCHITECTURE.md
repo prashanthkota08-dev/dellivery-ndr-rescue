@@ -72,6 +72,10 @@ In the public drill, [the simulated transport](src/receipts.mjs) commits its own
 
 The desk can pause automation and send a structured proposal. The same slot, brand and PIN checks apply. A free-text operator reply withdraws a pending desk question. A non-affirmative customer reply also withdraws it. Confirmation uses the shared durable writer. STOP overrides both paths. Customer buttons send ordinary text to the same handler used by typed messages.
 
+**Two different protections apply to one change.** Every web proposal gets a random version. Quick replies carry the displayed version and typing captures the version at the first keystroke. Under the case lease, an affirmative reply to an outdated proposal receives HTTP 409 and a prompt to reread the new details. STOP stays available. The prescribed eval API remains text-only, so it relies on one customer turn at a time and applies consent to the current proposal. Once confirmed, the separate TMS idempotency key stays stable across retries.
+
+[Slot extraction](src/schedule.mjs) recognises ISO and Indian day-first dates, English month names, relative days and clock times. The pilot maps 06:00–11:59 to morning, 12:00–16:59 to afternoon and 17:00–21:59 to evening. These are interpretation assumptions. Only the named window appears in the confirmation and write. The TMS contract supplies no exact-time guarantee or same-day hub cut-off. Conflicting times and invalid dates require a new answer.
+
 The pull inbox stores both deadlines on ingestion. Reading a case after a quiet period catches up the reminder and handoff in order under a lease. The timeline shows their effective deadlines. Wall-clock delivery outside the browser would require an outbound provider and an unattended worker.
 
 ## Trade-offs and limits

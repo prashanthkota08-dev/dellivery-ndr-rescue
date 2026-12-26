@@ -29,11 +29,16 @@ await call('eval/conversations', {}, 400)
 await call('eval/conversations/' + '0'.repeat(64) + '/messages', { text: 'test' }, 404)
 console.log('PASS both evaluation routes respond to invalid inputs')
 const initial = await call('ops')
+async function send(id, text) {
+  const path = 'chat/' + id
+  const { offerVersion } = await call(path)
+  return call(path, { text, offerVersion })
+}
 assert.ok(initial.demo, 'Run against a demo instance only')
 const fresh = async (reason) => {
   const { id } = await call('ops/demo', { reason })
   return {
-    customer: (text) => call('chat/' + id, { text }),
+    customer: (text) => send(id, text),
     desk: (command, text) => call('ops/' + id, { command, text }),
     read: () => call('ops/' + id),
   }
@@ -96,7 +101,8 @@ const drill = async (scenario, lang = 'en') => {
   const { id } = await call('ops/demo', { reason: 0, scenario, lang })
   return {
     view: () => call('chat/' + id),
-    say: (text) => call('chat/' + id, { text }),
+    say: (text) => send(id, text),
+    stale: (offerVersion) => call('chat/' + id, { text: 'yes', offerVersion }, 409),
     desk: (body) => call('ops/' + id, body),
   }
 }
@@ -120,13 +126,35 @@ const guided = await drill('normal', 'hi')
 const c = await guided.desk({ command: 'takeover' })
 const cmd = { command: 'propose', action: 'reattempt', date: c.dates.at(-1), slot: 'afternoon' }
 await guided.desk(cmd)
+const oldOffer = (await guided.view()).offerVersion
 await guided.say('नहीं')
 await guided.say('हाँ')
 assert.equal((await guided.desk({ command: 'verify' })).effects, 0)
 await guided.desk({ ...cmd, slot: 'evening' })
+assert.equal((await guided.stale(oldOffer)).error, 'offer_changed')
+assert.equal((await guided.desk({ command: 'verify' })).effects, 0)
 await guided.say('हाँ, सही है')
 assert.equal((await guided.desk()).outcome.payload.slot, 'evening')
-console.log('PASS desk proposal needs fresh consent after a correction')
+console.log('PASS desk proposal rejects a stale browser confirmation and needs fresh consent')
+const keep = await fresh(4)
+const nextDate = ist(Date.now(), offset)
+await keep.customer("Don't send it back, deliver " + nextDate + ' at 18:30')
+const keepOffer = await keep.read()
+assert.equal(keepOffer.state, 'confirm')
+await keep.customer('yes')
+const retained = await keep.read()
+assert.equal(retained.outcome.action, 'reattempt')
+assert.equal(retained.outcome.payload.slot, 'evening')
+assert.equal(retained.outcome.payload.date, nextDate)
+const change = await fresh(1)
+await change.customer('Flat 8, Park Road, near the library, PIN 110016')
+await change.customer('That is the wrong PIN')
+await change.customer('yes')
+assert.equal((await change.read()).outcome, null)
+await change.customer('११० ०१७')
+await change.customer('हाँ')
+assert.equal((await change.read()).outcome.payload.pincode, '110017')
+console.log('PASS negated return, 24-hour time and disputed PIN followed by Hindi digits')
 const due = await quiet.desk()
 assert.equal(due.reviewAt - due.created, 30000)
 await new Promise((resolve) => setTimeout(resolve, Math.max(0, due.reviewAt - Date.now() + 1200)))

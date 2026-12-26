@@ -12,3 +12,14 @@ jobs:
           node-version: 24
       - run: node --check public/desk.js
       - run: npm test
+      - name: Exercise both sides of the chat through HTTP
+        timeout-minutes: 4
+        env:
+          ENABLE_EVAL: '1'
+          DATA_DIR: ${{ runner.temp }}/rescue-check
+        run: |
+          node server.mjs &
+          server_pid=$!
+          trap 'kill "$server_pid" || true' EXIT
+          curl --retry 5 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:8787/api/health
+          node scripts/check-live.mjs http://127.0.0.1:8787

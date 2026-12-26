@@ -1,9 +1,10 @@
 import { TMS, Failure, digest } from './tms.mjs'
 import { start, receive, flush, tick, operator, event, deskProposal } from './agent.mjs'
 import { seed, demoEvent } from './demo.mjs'
-import { optOut, policy } from './policy.mjs'
+import { optOut, policy, customerText } from './policy.mjs'
 import { demoClient, receipt } from './receipts.mjs'
 import { choices, dates } from './choices.mjs'
+import { confirmed } from './nlu.mjs'
 
 const json = (data, status = 200) =>
   Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } })
@@ -174,10 +175,24 @@ export function createApp(db, env, transport = fetch) {
     }
     return row
   }
-  async function inbound(id, text, scope) {
+  // A web reply is tied to the exact question shown in that browser.
+  // Eval stays text-only and processes each customer's turns in sequence.
+  const versionFor = (c) => (c.offer ? c.offer.version || 'legacy-' + c.messages.length : null)
+  async function inbound(id, text, scope, web) {
     return update(
       id,
       async (c) => {
+        if (
+          web &&
+          !c.stopped &&
+          !optOut(text) &&
+          c.offer &&
+          confirmed(customerText(text)) &&
+          web.offerVersion !== versionFor(c)
+        ) {
+          event(c, 'Stale confirmation blocked · new consent required')
+          return { error: 'offer_changed' }
+        }
         if (!optOut(text)) tick(c, Date.now(), db.delay)
         const n = c.messages.length
         if (optOut(text)) await db.put('stop:' + c.contact, 1)
@@ -237,14 +252,21 @@ export function createApp(db, env, transport = fetch) {
     const chat = path.match(/^\/api\/chat\/([a-f0-9]{64}|demo-\d+)$/)
     if (chat) {
       const id = chat[1]
-      if (post) return json(await inbound(id, requireValue(body.text, 1500)))
+      if (post) {
+        const result = await inbound(id, requireValue(body.text, 1500), null, body)
+        return json(result, result.error ? 409 : 200)
+      }
       const c = await readCurrent(id)
+      const now = Date.now()
       return json({
         brand: c.brand,
+        lang: c.lang,
+        dates: dates(now),
         messages: c.messages,
         state: c.state,
         stopped: c.stopped,
-        choices: choices(c),
+        offerVersion: versionFor(c),
+        choices: choices(c, now),
       })
     }
     if (env.OPS_TOKEN && req.headers.get('authorization') !== 'Bearer ' + env.OPS_TOKEN)

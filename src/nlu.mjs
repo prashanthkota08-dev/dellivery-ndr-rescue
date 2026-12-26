@@ -85,7 +85,7 @@ export function language(t, prev = 'en') {
   if (/[\u0b80-\u0bff]/.test(t)) return 'ta'
   if (/[\u0900-\u097f]/.test(t)) return 'hi'
   if (
-    /\b(haan+|han|ji|kal|kl|aaj|parso+n?|suba?h|dop[ae]ha?r|sha+m|nahi|nhi|hai|karo|kya|tha|chahiye|bhej\w*|ghar|paas|karta|lunga|tum|bhai|karna|mujhe|mat|accha|batao|sahi|theek|thik|pakka|wapas|krdo|kar do)\b/i.test(
+    /\b(haan+|haanji|hanji|han|ji|kal|kl|aaj|parso+n?|suba?h|dop[ae]ha?r|sha+m|nahi|nhi|hai|karo|kya|tha|chahiye|bhej\w*|ghar|paas|karta|lunga|tum|bhai|karna|mujhe|mat|accha|batao|sahi|theek|thik|pakka|wapas|krdo|kar do)\b/i.test(
       t,
     )
   )
@@ -99,7 +99,7 @@ export function language(t, prev = 'en') {
   return prev
 }
 export const confirmed = (s) =>
-  /^(?:yes|yep|yeah|yup|sure|done|absolutely|confirmed|confirm|go ahead|okay|ok|correct|sounds good|please do|do it|book it|that works|fine|perfect|right|y|haan+|ha|han|ji|sahi|bilkul|theek|thik|हाँ|हां|हा|जी|सही|ठीक|ஆம்|ஆமாம்|சரி|ஓகே)(?:[\s,!।.]+(?:please|yes|it|that|is|that's|correct|right|confirm(?:ed)?|go ahead|do it|do that|book it|reschedule it|go for it|send it|please do|proceed|ok|thanks|thank you|pakka|done|haan|haanji|bilkul|हाँ|हां|ஆம்|sure|fine|sahi|hai|ji|kar do|karo|bilkul|theek|thik|सही|है|जी|ठीक|करें|कर दीजिए|சரி|தான்|செய்யுங்கள்))*[\s,!।.]*$/iu.test(
+  /^(?:yes|yep|yeah|yup|sure|done|absolutely|confirmed|confirm|go ahead|okay|ok|correct|sounds good|please do|do it|book it|that works|fine|perfect|right|y|haan+|haanji|hanji|ha|han|ji|sahi|bilkul|theek|thik|हाँ|हां|हा|जी|सही|ठीक|ஆம்|ஆமாம்|சரி|ஓகே)(?:[\s,!।.]+(?:please|yes|it|that|is|that's|correct|right|confirm(?:ed)?|go ahead|do it|do that|book it|reschedule it|go for it|send it|please do|proceed|ok|thanks|thank you|pakka|done|haan|haanji|bilkul|हाँ|हां|ஆம்|sure|fine|sahi|hai|ji|kar do|karo|bilkul|theek|thik|सही|है|जी|ठीक|करें|कर दीजिए|சரி|தான்|செய்யுங்கள்))*[\s,!।.]*$/iu.test(
     s,
   )
 export const negative = (s) =>
@@ -121,7 +121,27 @@ export function intent(t) {
     return 'redirect'
   if (/human|talk to (?:support|someone|agent)|speak to|call me|agent se|कॉल करो|அழைக்க/i.test(t))
     return 'ops'
+  if (
+    /wrong (?:phone |mobile )?number|गलत नंबर|galat number|தவறான எண்|already (?:got|received|delivered|collected)|pehle hi mil|पहले ही मिल|ஏற்கனவே கிடை/i.test(
+      t,
+    )
+  )
+    return 'dispute'
+  // Negative scope matters. Refusing a return means the customer still wants the order.
+  if (
+    /(?:do not|don't|dont|never|please don't|not to)\s+(?:send|ship|take)\s+(?:(?:it|this|the (?:order|package|parcel))\s+)?back|(?:return|wap[ai]s|cancel)\s+(?:mat|nahi|nhi)\b|(?:वापस|रद्द)\s*(?:मत|नहीं)|திருப்பி\s*அனுப்ப\s*வேண்டாம்|ரத்து செய்ய வேண்டாம்/i.test(
+      t,
+    )
+  )
+    return 'reattempt'
+  if (
+    /(?:don't|do not|dont|no|not|won't|cannot|can't)\s+(?:(?:want|need|send|use|pay|me|a|any|the|to|by)\s+)*(?:(?:payment|upi)\s+)?(?:link|online|pre-?paid|upi)\b|(?:link|लिंक|இணைப்பு)\s*(?:nahi|nhi|mat|नहीं|मत|வேண்டாம்)/i.test(
+      t,
+    )
+  )
+    return 'reattempt'
   // Rejecting a payment method or time window is not refusing the parcel.
+  if (/(?:இன்று|நாளை|நாளை மறுநாள்|காலை|மாலை|மதியம்)\s+வேண்டாம்/.test(t)) return 'reattempt'
   if (
     /(?:no|not|don't|dont|do not|won't|can't|cannot)\s+(?:want\s+)?(?:to\s+)?(?:use\s+|pay\s+(?:by\s+)?|need\s+|want\s+)?(?:online|pre-?paid|upi|a payment link|tomorrow|today|morning|evening|afternoon)\b|(?:online|prepaid|upi) (?:nahi|nhi|नहीं|வேண்டாம்)|ऑनलाइन नहीं|ஆன்லைனில் வேண்டாம்/i.test(
       t,
@@ -158,73 +178,49 @@ export function intent(t) {
     return 'address_update'
   return nearest(t)
 }
-export function ist(now = Date.now(), offset = 0) {
-  return new Date(now + 19800000 + offset * 86400000).toISOString().slice(0, 10)
-}
-export const validDay = (date, now) =>
-  date >= ist(now) &&
-  date <= ist(now, 3) &&
-  Number.isFinite(Date.parse(date + 'T00:00Z')) &&
-  new Date(date + 'T00:00Z').toISOString().slice(0, 10) === date &&
-  new Date(date + 'T00:00Z').getUTCDay() !== 0
-export function schedule(t, now) {
-  const s = t.toLowerCase()
-  const explicit = s.match(/\b20\d\d-\d\d-\d\d\b/)
-  let date = explicit?.[0]
-  const d = s.match(/\bin (\d+) days?/)
-  const dayNames = [
-    'sunday|रविवार|ஞாயிறு',
-    'monday|सोमवार|திங்கள்',
-    'tuesday|मंगलवार|செவ்வாய்',
-    'wednesday|बुधवार|புதன்',
-    'thursday|गुरुवार|வியாழன்',
-    'friday|शुक्रवार|வெள்ளி',
-    'saturday|शनिवार|சனி',
-  ]
-  const dow = dayNames.findIndex((pattern) => new RegExp(pattern).test(s))
-  if (!date) {
-    let n
-    if (/\bnext week|yesterday|last week|अगले हफ्ते|அடுத்த வாரம்/.test(s)) n = 7
-    else if (d) n = Math.min(+d[1], 10)
-    else if (/(?:in|after) (?:three|3) days|तीन दिन बाद|3 din baad|மூன்று நாட்கள்/.test(s)) n = 3
-    else if (
-      /day after (?:tomorrow|tmrw)|after 2 days|\bparso+[nm]?\b|\bparsu\b|परसों|परसो|நாளை\s*மறு|நாளைமறு|நாளைக்கு அடுத்த/.test(
-        s,
-      )
-    )
-      n = 2
-    else if (/\b(tom+or+ow|tmr+w?|tom|kal|kl|next day)\b|कल|நாளை|naalai/.test(s)) n = 1
-    else if (/\b(today|tonight|aaj|aj|this (?:morning|evening|afternoon))\b|आज|இன்று/.test(s)) n = 0
-    else if (dow >= 0) n = (dow - new Date(ist(now) + 'T00:00Z').getUTCDay() + 7) % 7
-    if (n !== undefined) date = ist(now, n)
-  }
-  let slot
-  if (/morning|mrng|suba+h?|saver[ea]|सुबह|सवेरे|காலை|\b\d{1,2}\s*am\b/i.test(s)) slot = 'morning'
-  if (/afternoon|noon|d[ou]p[ae]?h?a?r|दोपहर|மதிய|\b(?:[1-4]|12)\s*pm\b/i.test(s))
-    slot = 'afternoon'
-  if (/evening|evng|tonight|sha+m|sham|शाम|மாலை|சாயங்கால|\b[5-9]\s*pm\b/i.test(s)) slot = 'evening'
-  // A negation or competing days invalidate any date already held in the draft.
-  const dates =
-    s.match(
-      /day after tomorrow|tomorrow|today|20\d\d-\d\d-\d\d|(?:sun|mon|tues|wednes|thurs|fri|satur)day|\b(?:kal|aaj|parso+n?)\b|कल|आज|परसों|நாளை\s*மறுநாள்|நாளை|இன்று/g,
-    ) || []
-  const rejectDay =
-    new Set(dates).size > 1 ||
-    /(?:not|except|can't|cannot|don't (?:deliver|come)|won't (?:be home|be available|work)) (?:on )?(?:today|tomorrow|the day after|(?:sun|mon|tues|wednes|thurs|fri|satur)day)|(?:today|tomorrow) (?:won't|doesn't|isn't|is not)|(?:kal|aaj|parso) (?:nahi|nhi|mat)|(?:कल|आज|परसों) (?:नहीं|मत)|நாளை வேண்டாம்/i.test(
-      s,
-    )
-  const rejectSlot =
-    /(?:midnight|late night|\bnight\b|raat ko|रात में|நள்ளிரவு)|\b(?:1[01]|0)\s*pm\b|\b(?:[0-5]|12)\s*am\b/i.test(
-      s,
-    ) ||
-    /(?:not|except|don't want|can't do) (?:the |in the )?(?:morning|evening|afternoon)|(?:subah|shaam|dopahar) (?:nahi|nhi)|(?:सुबह|शाम|दोपहर) नहीं|(?:காலை|மாலை|மதியம்) வேண்டாம்/i.test(
-      s,
-    )
-  return { date, slot, rejectDay, rejectSlot }
-}
+export { ist, validDay, schedule } from './schedule.mjs'
 const trim = (s) => s.replace(/^[\s,.:;#-]+|[\s,.:;।-]+$/gu, '')
 export function parseAddress(text, prior = {}) {
   const a = { ...prior }
+  // Treat a correction as revocation of the old field, even if no replacement
+  // has been supplied yet. A later "yes" must never restore the disputed value.
+  const correction =
+    /\b(?:wrong|incorrect|change|remove|not|invalid|different|galat|nahi|nhi|badlo)\b|गलत|नहीं|தவற|இல்லை/i.test(
+      text,
+    )
+  const pins = /\b(?:pin(?:\s*code)?|postal code)\b|पिन|அஞ்சல்|பின்கோ/i
+  const marks =
+    /\b(?:landmark|near|next to|opposite|behind|ke paas)\b|के पास|पहचान|அருகில்|அடையாளம்/i
+  if (correction && prior.pincode && pins.test(text)) {
+    delete a.pincode
+    if (!/\d{3}/.test(text)) return a
+    text = text.replace(/(?:not|wrong|galat)\s*(?:pin(?:code)?)?[:\s-]*\d{5,7}\b/gi, '')
+  }
+  if (correction && prior.landmark && marks.test(text)) {
+    delete a.landmark
+    if (
+      /(?:not|no longer)\s+(?:near|next to|opposite|behind)|(?:landmark|ke paas)\s+(?:is )?(?:wrong|incorrect|galat|nahi)|(?:wrong|incorrect|galat)\s+landmark|के पास नहीं|அருகில் இல்லை/i.test(
+        text,
+      )
+    )
+      return a
+  }
+  if (
+    correction &&
+    prior.line1 &&
+    /(?:address|house|flat|street|building|मकान|पता|வீடு|முகவரி)/i.test(text) &&
+    !pins.test(text) &&
+    !marks.test(text)
+  ) {
+    delete a.line1
+    if (!/\d/.test(text)) return a
+  }
+  // Local postal labels often group a six-digit Indian PIN as two triplets.
+  text = text.replace(/(?<!\d)([1-9]\d{2})[ \u00a0]+(\d{3})(?!\d)/g, '$1$2')
+  if ((text.match(/(?<!\d)\d{6}(?!\d)/g) || []).length > 1) {
+    delete a.pincode
+    return a
+  }
   const pin =
     text.match(
       /(?:pin\s*(?:code)?|postal code|पिन(?:कोड)?|பின்கோடு)\s*(?:is|hai)?\s*[:=-]?\s*(\d{3,8})\b/i,
@@ -253,7 +249,7 @@ export function parseAddress(text, prior = {}) {
     s = [left, trailingAddress ? right : ''].filter(Boolean).join(', ')
   }
   const mark = s.match(
-    /(?:^|[,\s]+)(?:near(?:by)?|next to|beside|opposite|opp\.?|landmark(?: is)?|behind|पास में|अगला|அடையாளம்)(?:\s*[:=-]\s*|\s+)(.+)$/i,
+    /(?:^|[,\s]+)(?:near(?:by)?|next to|beside|opposite|opp\.?|landmark(?: is| to)?|behind|पास में|अगला|அடையாளம்)(?:\s*[:=-]\s*|\s+)(.+)$/i,
   )
   const post = s.match(/(?:^|,)\s*([^,]+?)\s*(?:ke paas|ke pass|के पास|அருகில்|பக்கத்தில்)$/i)
   const m = mark || post

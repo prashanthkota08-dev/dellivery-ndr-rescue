@@ -185,6 +185,12 @@ const messages = {
     'Team ko check karne ke liye bhej diya hai.',
     'சரிபார்க்க எங்கள் குழுவிற்கு அனுப்பியுள்ளேன்.',
   ],
+  dispute: [
+    'Thanks for letting us know. I’ve paused this delivery chat for the team to check. No shipment change was made.',
+    'धन्यवाद। टीम जाँच करेगी। अभी डिलीवरी में कोई बदलाव नहीं हुआ है।',
+    'Batane ke liye shukriya. Team check karegi. Delivery mein koi change nahi hua hai.',
+    'தகவலுக்கு நன்றி. எங்கள் குழு சரிபார்க்கும். டெலிவரியில் எந்த மாற்றமும் செய்யவில்லை.',
+  ],
   uncertain: [
     'I couldn’t verify the update yet. Our team will check it.',
     'अभी बदलाव की पुष्टि नहीं हुई है। हमारी टीम जाँच करेगी।',
