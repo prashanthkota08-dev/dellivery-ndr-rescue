@@ -5,7 +5,7 @@ Practise with the actual code open. Explain the behaviour in your own words, the
 | Time | Show | Question to answer aloud |
 | --- | --- | --- |
 | 0–2 min | [Discovery](discovery.md) | What makes a shipment recoverable, and which number shows real business impact? |
-| 2–5 min | [Public app](https://dellivery-ndr-rescue-desk.almondmarshmallow16.chatgpt.site) | Can a customer correct an invalid PIN without repeating the address? |
+| 2–5 min | [Public app](https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site) | Can a customer correct an invalid PIN without repeating the address? |
 | 5–8 min | [Routing](../src/app.mjs), [intent model](../src/nlu.mjs) and [agent](../src/agent.mjs) | Where is an inbound message converted into a proposal? What changes after consent? |
 | 8–11 min | [Client](../src/tms.mjs), [storage](../src/store.mjs) and [fault tests](../tests/rescue.test.mjs) | How do a lost receipt, restart and two simultaneous confirmations differ? |
 | 11–14 min | [Policies](../src/policy.mjs), [desk](../public/desk.js) and [field tests](../tests/field.test.mjs) | Can a human override STOP? Could declining prepaid accidentally cancel an order? |

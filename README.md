@@ -1,10 +1,10 @@
 # Dellivery NDR Rescue
 
-[Open the public demo](https://dellivery-ndr-rescue-desk.almondmarshmallow16.chatgpt.site) · [Discovery](docs/discovery.md) · [Demo script and incident response](docs/walkthrough.md) · [Evaluation](docs/evaluation.md)
+[Open the public demo](https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site) · [Discovery](docs/discovery.md) · [Demo script and incident response](docs/walkthrough.md) · [Evaluation](docs/evaluation.md)
 
 This pilot handles failed COD deliveries through a WhatsApp-style web chat. The public desk shows synthetic shipments isolated by browser. **New chat** starts a scenario. **Customer chat** opens the other side. Use **Take over** to pause the agent. The **Demo data** control connects to an existing sandbox tenant. Enter the key alone to inspect its eval conversations, or include an open AWB to start a new one. Use test data only.
 
-**Release status** — The public link currently serves version 5. This source includes a pending update with an interactive day selector, improved handling of negation and address corrections, and web confirmation tied to the proposal displayed. Run locally to test those additions. [Verification details](docs/evaluation.md) distinguish local checks from public checks.
+The [public release](https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site) includes an interactive day selector, multilingual corrections and web confirmation tied to the proposal displayed. The [verification report](docs/evaluation.md) distinguishes public checks, local integration tests and the remaining sandbox dependency.
 
 For a guided code review, use the [20-minute walkthrough](docs/interview.md).
 
@@ -19,7 +19,7 @@ For a human-assisted outcome, choose **Take over → Propose fix**. A reply that
 
 ## Test access
 
-The [public desk](https://dellivery-ndr-rescue-desk.almondmarshmallow16.chatgpt.site) is open without a login or invitation. There is no shared test password. A new browser profile receives 20 synthetic cases. In **New chat**, choose **Address issue**. Open **Customer chat**, send “Flat 8, Lake Road, near Central School, PIN 11001”, correct the PIN to “110016”, and send “Haan sahi hai”. Return to the desk to inspect the outcome. Use **Review** and **Take over** on a different case to test human intervention.
+The [public desk](https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site) is open without a login or invitation. There is no shared test password. A new browser profile receives 20 synthetic cases. In **New chat**, choose **Address issue**. Open **Customer chat**, send “Flat 8, Lake Road, near Central School, PIN 11001”, correct the PIN to “110016”, and send “Haan sahi hai”. Return to the desk to inspect the outcome. Use **Review** and **Take over** on a different case to test human intervention.
 
 The live sandbox requires the evaluator’s own test API key. Do not enter real recipient details. Connecting with a key alone lists cases already started on this deployment for that key. Use **Open AWB** to start one conversation or import up to ten events from the paginated feed. After a write, **Check TMS record** reads the shipment status and counts matching timeline events if available. For a dedicated local desk, the operator sign-in token is the administrator’s own `OPS_TOKEN`. Credentials and the pilot data are intentionally absent from this repository.
 
@@ -112,7 +112,11 @@ node scripts/check-live.mjs http://127.0.0.1:8787
 node scripts/smoke.mjs http://127.0.0.1:8787
 ```
 
-The last two commands need eval enabled. The acceptance test creates a fresh anonymous demo queue, tests eleven synthetic shipments and sends no real TMS writes. Run it against the matching source version. The current public version lacks the stale-tab guard. For local testing, run `node scripts/check-live.mjs http://127.0.0.1:8787` against a server with eval enabled. Allow about a minute for the no-reply timer. CI runs this as a separate HTTP check. The smoke test creates an isolated sandbox tenant unless `SMOKE_TMS_KEY` is set and **changes one test shipment**. Use a disposable tenant. If tenant creation is unavailable, the other suites still work.
+The last two commands need eval enabled. The acceptance test creates a fresh anonymous demo queue and tests eleven synthetic shipments. Allow time for the 30-second no-reply scenario and network latency. CI runs the suite on localhost. For a cookie-free check of the hosted release, run `node scripts/check-live.mjs https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site`.
+
+The [HTTP integration test](tests/http.test.mjs) exercises both eval hooks and all five TMS operations against a local HTTP server with a separate database. It drops a socket after commit. The live application always contacts the official sandbox for eval traffic.
+
+**Official sandbox verification changes one disposable shipment.** Run `node scripts/smoke.mjs https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site` to create a fresh sandbox tenant, request an evening re-attempt and check the shipment timeline after repeated confirmation. If tenant creation is unavailable, supply a disposable tenant via `SMOKE_TMS_KEY` in the environment or a git-ignored `.env`. Only use a base URL you trust with a disposable key. The optional manual GitHub Actions workflow runs the same check against the fixed public site. Normal CI runs without secrets or remote writes.
 
 For Docker, build with `docker build -t ndr-rescue .` and run `docker run --rm -p 127.0.0.1:8787:8787 -v rescue-data:/data -e ENABLE_EVAL=1 ndr-rescue`. Put TLS in front for public service. The Node process checks due jobs every five seconds. The published demo uses the same application through `worker.mjs` with D1, `schema.sql`, secret bindings and the files in `public/`. The Sites wrapper serves those files and executes due jobs on API traffic. For unattended service use the Node process or register the Worker scheduled handler with a one-minute cron. A dedicated live feed should use the Node deployment for the full polling loop.
 
