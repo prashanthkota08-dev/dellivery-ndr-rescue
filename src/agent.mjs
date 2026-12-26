@@ -206,8 +206,9 @@ export async function receive(c, text, io, now = Date.now()) {
     event(c, 'Customer declined proposed update', now)
     return reply(c, 'redirect', now)
   }
-  const { date, slot } = schedule(t, now)
+  const { date, slot, rejectDay, rejectSlot } = schedule(t, now)
   let action = who
+  if (rejectDay || rejectSlot) action = 'reattempt'
   if (!action && (date || slot)) action = 'reattempt'
   if (!action && c.phase === 'address_update') action = c.phase
   if (!action && confirmed(t))
@@ -232,9 +233,10 @@ export async function receive(c, text, io, now = Date.now()) {
         /afternoon|dopahar|दोपहर|மதிய/i,
         /evening|sha+m|शाम|மாலை/i,
       ].filter((re) => re.test(t)).length > 1
-    if (multiple) delete c.draft.slot
+    if (multiple || rejectSlot) delete c.draft.slot
     else if (slot) c.draft.slot = slot
-    if (date) c.draft.date = date
+    if (rejectDay) delete c.draft.date
+    else if (date) c.draft.date = date
     if (c.draft.date && !validDay(c.draft.date, now)) {
       delete c.draft.date
       event(c, 'Date outside delivery window', now)

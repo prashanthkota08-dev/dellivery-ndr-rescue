@@ -27,4 +27,10 @@ The replay produced 820 outbound messages, 21 silence escalations and 183 provis
 
 - `node scripts/pilot.mjs <pilot-directory>` passed two complete scans, 80 pages of 50 events, 2,000 unique conversations and zero duplicate greetings. It skips elapsed rate-limit waits. The separate limiter test checks expiry.
 - `npm test` exercises headers, payloads, explicit confirmation, ambiguous dates, concurrent confirmation, a committed write whose response is lost, recovery, opt-out across shipments, serviceability, takeover, tenant separation and encrypted storage.
-- The public demo was exercised through HTTP for a synthetic booking and STOP. Its eval routes were checked for input validation. At build time the sandbox documentation responded, but `POST /v1/sandbox/tenants` repeatedly returned `500 INTERNAL`. No successful remote write or real serviceability response is claimed. Run the smoke script with an existing disposable tenant or after the endpoint recovers.
+- The cookie-free public check in `scripts/check-live.mjs` exercised six synthetic shipments. It covered rejected slots, a repeated confirmation, PIN correction, Hindi and Tamil replies, refusal, abuse, takeover, STOP and metric reconciliation. These are simulated outcomes.
+- A diagnostic comparison found an initial Worker fetch error. After binding the native transport correctly, an invalid test key produced the same 401 from the public eval route and the sandbox. This establishes outbound connectivity and error propagation only.
+- The sandbox documentation responded, but `POST /v1/sandbox/tenants` repeatedly returned `500 INTERNAL`. No successful remote write or real serviceability response is claimed. Run the smoke script with an existing disposable tenant or after the endpoint recovers.
+
+## Additional cases outside the sample pack
+
+The initial 300-case result missed a payment negation that led to a return offer, a rejected date that could still be confirmed, competing dates, a landmark after a PIN, and some opt-out phrasings. Those examples informed the fixes and now run as regression tests in `tests/field.test.mjs`. They are no longer blind tests. The next quality check should use previously unseen conversations with independent labels.

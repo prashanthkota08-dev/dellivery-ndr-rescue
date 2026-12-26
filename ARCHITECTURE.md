@@ -1,0 +1,79 @@
+# NDR Rescue architecture
+
+A failed delivery is one case per tenant, air waybill (AWB) and NDR ID. A customer’s words can produce a proposal. Only confirmation of the current proposal can produce a booking, address change, payment switch or return. STOP is immediate.
+
+## Request and data flow
+
+```mermaid
+flowchart TD
+  Feed["Node poller · open NDRs, 50 per page"] --> Ingest
+  Eval["POST /api/eval/conversations"] -->|Read requested AWB| Ingest
+  Demo["Isolated demo desk"] -->|Synthetic events| Ingest
+  Ingest["Deduplicate and check opt-out"] --> Agent
+  Customer["Web chat or eval message"] --> Agent
+  Agent["Language, intent, fields, policy and consent"] -->|Check PIN| Client
+  Agent -->|Persist state and pending write| DB[("SQLite or D1")]
+  DB -->|Retry due or confirmed now| Writer["Write the saved action"]
+  Writer -->|Stable Idempotency-Key| Client["TMS client · 30 calls per minute per key"]
+  Client -->|Sandbox only| TMS["Dellivery TMS"]
+  TMS -->|Response| Writer
+  Writer -->|Receipt or uncertainty| DB
+  DB -->|Summary and timeline| Desk["Ops console"]
+  Desk -->|Take over or resume| Agent
+  Timer["Due job check"] -->|One reminder, handoff, retry| Agent
+  Agent -->|Reply| Customer
+```
+
+**Runtime boundaries.** The published Worker uses D1. The local Node process and Docker image use SQLite. Both call `createApp` in [src/app.mjs](src/app.mjs). The web interface uses JSON endpoints and refreshes visible conversations every 4.5 seconds. The public demo uses isolated synthetic data. Eval creation always looks up the AWB at the fixed sandbox origin with the supplied key. The second hook awaits the write and local save before returning the new agent replies.
+
+## Data model
+
+See [schema.sql](schema.sql) and [src/store.mjs](src/store.mjs).
+
+| Record | Fields | Why |
+| --- | --- | --- |
+| `cases` | `id` primary key, `scope`, `contact`, `updated`, `due` | Derive a stable case ID, isolate tenants, suppress contact across shipments and find due work |
+| `cases.summary` | AWB, initials for sandbox recipients, brand, city, reason, state, action, timestamps, counts | List and calculate operational measures without decrypting every chat |
+| `cases.body` | AES-GCM ciphertext with random IV and case ID as associated data | Holds transcript, state, draft, proposal, pending payload, outcome, timeline and tenant key |
+| `kv` | `cursor:`, `lock:`, `rate:`, `stop:` and `seed:` keys | Resume a page, serialise a turn, enforce a rolling minute, persist contact suppression, initialise demo once |
+
+An evaluation tenant is scoped by a digest of the API key. A demo scope uses a random browser identifier. The contact identifier incorporates tenant and phone, with AWB as a fallback if no phone exists. The phone is not copied from the NDR to the chat object. Keep `STORAGE_SECRET` stable and separate from the database in production. Authenticated operators may need corrected addresses in the transcript. No third-party model receives the conversation.
+
+## One turn, including failure
+
+1. Acquire the conversation lease and reload current state. Recheck the contact suppression flag. STOP takes priority over takeover, closure and normal requests. Acknowledge once and enqueue the opt-out endpoint.
+2. Detect the script and intent, check brand policy, and extract a date, slot or address. Convert relative dates in IST. Ask again on Sundays, ambiguous days, unsupported slots, missing house number or landmark. Require six digits and positive serviceability before proposing an address.
+3. Read the details back. A correction invalidates the old proposal. On a clear confirmation, revalidate the date, save the exact pending operation and call the TMS. See [src/agent.mjs](src/agent.mjs).
+4. Use a stable digest of tenant, AWB, NDR ID and action for every retry. Database leases handle competing turns. TMS idempotency handles the gap between remote commit and recording the result. A local lock alone cannot close that gap.
+5. On success, record the result, send the receipt and update metrics. On network loss, 429 or 5xx, retry with backoff and jitter. If attempts run out, keep the pending operation for replay and show uncertainty. A permanent rejection requires review. Never generate a new booking to resolve an unknown response.
+
+### Failure drill
+
+```mermaid
+sequenceDiagram
+  participant C as Customer
+  participant A as Agent
+  participant D as Database
+  participant T as TMS
+  C->>A: Confirm proposed slot
+  A->>D: Save pending action and timeline
+  A->>T: POST reattempt with key K
+  T--xA: Booking committed, response lost
+  A->>T: Same body, same key K
+  T-->>A: Deduplicated receipt
+  A->>D: Resolve and clear pending action
+  A-->>C: Booking confirmed
+```
+
+The automated fault test models a server that records the first write and drops its response. It checks one remote effect and one success message after concurrent confirmations. Remote deduplication depends on the sandbox honouring its published header contract.
+
+## Trade-offs and limits
+
+| Choice | Benefit | Constraint |
+| --- | --- | --- |
+| Poll and persist the next page | Recovers from dropped webhooks | 2,000 records need 40 reads. A shifting feed can skip rows until the next sweep. Writes share the quota |
+| Local character-trigram similarity, deterministic fields and templates | Predictable confirmation, inspectable decisions, no external AI billing or prompt leakage | New slang, code-switching and compound requests can confuse it. Fresh paraphrases belong in regression tests |
+| Shared state machine across runtimes | Test the same decisions locally and on the deployed link | Hosted demo processes due work on requests. Continuous service requires the included Node loop or a configured Worker cron trigger |
+| One encrypted case document | Simple recovery and ordered per-case history | Full-document rewrites and summary scans suit pilot volumes. Production should separate append-only events, page the inbox and set retention limits |
+| Open synthetic demo, tenant-scoped sandbox desk | Evaluators can try both sides without a login | Customer links are bearer capabilities. Production needs expiry, operator identity, abuse limits and audited access |
+| Count confirmed interventions immediately | Provides a leading operations metric | Only a later delivered scan and a control cohort can establish incremental RTO reduction |

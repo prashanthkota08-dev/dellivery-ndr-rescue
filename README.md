@@ -4,6 +4,36 @@
 
 This pilot handles failed COD deliveries through a WhatsApp-style web chat. The public desk shows synthetic shipments isolated by browser. **New chat** starts a scenario. **Customer chat** opens the other side. Use **Take over** to pause the agent. The **Demo data** control connects to an existing sandbox tenant. Enter the key alone to inspect its eval conversations, or include an open AWB to start a new one. Use test data only.
 
+For a guided code review, use the [20-minute walkthrough](docs/interview.md).
+
+## Test access
+
+The [public desk](https://dellivery-ndr-rescue-desk.almondmarshmallow16.chatgpt.site) is open without a login or invitation. There is no shared test password. A new browser profile receives 20 synthetic cases. In **New chat**, choose **Address issue**. Open **Customer chat**, send “Flat 8, Lake Road, near Central School, PIN 11001”, correct the PIN to “110016”, and send “Haan sahi hai”. Return to the desk to inspect the outcome. Use **Review** and **Take over** on a different case to test human intervention.
+
+The live sandbox requires the evaluator’s own test API key and an open shipment. Do not enter real recipient details. Connecting with a key alone lists cases already started on this deployment for that key. Supplying an AWB reads the sandbox. For a dedicated local desk, the operator sign-in token is the administrator’s own `OPS_TOKEN`. Credentials and the pilot data are intentionally absent from this repository.
+
+## Feature status
+
+| Area | Available | Evidence and limits |
+| --- | --- | --- |
+| Discovery and design | Yes | [Discovery](docs/discovery.md) and [architecture, data model and trade-offs](ARCHITECTURE.md) |
+| Conversation agent | Yes | English, Hinglish, Hindi and Tamil. Explicit confirmation and correction handling. [Evaluation](docs/evaluation.md) |
+| Polling, retry and idempotency | Implemented | Local feed replay and injected lost responses tested. Live tenant creation returned HTTP 500, so remote writes and PIN responses remain unverified |
+| Test hooks | Enabled publicly | Both required paths use JSON. The AWB lookup always uses the supplied sandbox key |
+| Console | Yes | Queue, filters, customer view, takeover, metrics, cost estimates and timeline |
+| Reminder and escalation | Runtime dependent | One reminder followed by review. Node runs unattended. The hosted demo checks due jobs on API requests |
+| Safety | Pilot controls | Local inference, constrained replies, opt-out and encrypted case contents. See [rollout limits](#rollout-limits) |
+| Optional features | Partial | Brand policy, PIN validation and native scripts implemented. No voice calls or real WhatsApp transport |
+
+## AI usage log
+
+| Stage | Tool and contribution | Checks and limitations |
+| --- | --- | --- |
+| Discovery | OpenAI Codex analysed the supplied brief, transcript and data and drafted scope and metrics | Pilot assumptions and the difference between a confirmed intervention and final delivery are documented |
+| Implementation | Codex generated the application, local intent model, multilingual copy, UI, adapters, tests, documentation and deployment configuration | The web app uses local similarity matching and explicit rules. No generative model runs on customer messages |
+| Evaluation | Codex inspected sample wording, wrote the replay harness and fixed failures including a Tamil slot-parsing error | The supplied 300 conversations are a development set. Extra tests cover ambiguous dates, payment negation, opt-outs and lost responses. Hidden cases are unknown |
+| Release | Codex deployed the Worker, exercised the web interface and anonymous HTTP endpoints and reviewed the package | Remote TMS verification needs a working sandbox tenant. The author should independently review the source and practise explaining each decision |
+
 ## Run locally
 
 Use Node.js 24 or newer. No npm packages, external model credentials or browser extensions are required.
@@ -67,10 +97,11 @@ flowchart LR
 npm test
 node scripts/pilot.mjs /path/to/unpacked-pilot
 node scripts/eval.mjs /path/to/unpacked-pilot
+node scripts/check-live.mjs https://dellivery-ndr-rescue-desk.almondmarshmallow16.chatgpt.site
 node scripts/smoke.mjs http://127.0.0.1:8787
 ```
 
-The last command needs eval enabled. It creates an isolated sandbox tenant unless `SMOKE_TMS_KEY` is set and **changes one test shipment**. Use a disposable tenant. If tenant creation is unavailable, the other suites still work.
+The last two commands need eval enabled. The public acceptance test creates a fresh anonymous demo queue, tests six synthetic shipments and sends no real TMS writes. The smoke test creates an isolated sandbox tenant unless `SMOKE_TMS_KEY` is set and **changes one test shipment**. Use a disposable tenant. If tenant creation is unavailable, the other suites still work.
 
 For Docker, build with `docker build -t ndr-rescue .` and run `docker run --rm -p 127.0.0.1:8787:8787 -v rescue-data:/data -e ENABLE_EVAL=1 ndr-rescue`. Put TLS in front for public service. The Node process checks due jobs every five seconds. The published demo uses the same application through `worker.mjs` with D1, `schema.sql`, secret bindings and the files in `public/`. The Sites wrapper serves those files and executes due jobs on API traffic. For unattended service use the Node process or register the Worker scheduled handler with a one-minute cron. A dedicated live feed should use the Node deployment for the full polling loop.
 

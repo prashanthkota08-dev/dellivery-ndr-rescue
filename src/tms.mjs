@@ -26,7 +26,9 @@ export class TMS {
     this.key = key
     this.scope = digest(key)
     this.db = store
-    this.transport = transport
+    // Some Worker runtimes require the native fetch receiver to be globalThis.
+    // Never invoke an unbound native fetch as a method of the TMS client.
+    this.transport = transport.bind(globalThis)
     this.wait = wait
   }
   async request(path, body, idempotency) {
@@ -39,6 +41,7 @@ export class TMS {
     for (let i = 0; i < 5; i++) {
       await this.db.permit(await this.scope)
       let retry = 0
+      let failure = 'tms_unavailable'
       try {
         const r = await this.transport(origin + path, {
           method: body ? 'POST' : 'GET',
@@ -55,8 +58,15 @@ export class TMS {
           retry = Number.isFinite(+hint) ? 1000 * Number(hint) : Date.parse(hint) - Date.now()
       } catch (e) {
         if (e instanceof Failure) throw e
+        // Preserve failure class for diagnostics without logging headers, URLs or content.
+        failure =
+          e.name === 'TimeoutError'
+            ? 'tms_timeout'
+            : e.name === 'SyntaxError'
+              ? 'tms_bad_response'
+              : 'tms_connection_failed'
       }
-      if (i === 4 || retry > 65000) throw new Failure(503, 'tms_unavailable')
+      if (i === 4 || retry > 65000) throw new Failure(503, failure)
       await this.wait(Math.max(retry || 0, 240 * 2 ** i + Math.random() * 180))
     }
   }

@@ -72,7 +72,13 @@ export function createApp(db, env, transport = fetch) {
     const id = await db.identify(scope, e.awb, e.ndr_id)
     const contact = await db.identify(scope, e.customer?.phone || e.awb)
     const existing = await db.read(id)
-    if (existing) return existing
+    if (existing) {
+      // A different shipment for the same recipient may have opted out since ingestion.
+      if (!existing.stopped && (await db.get('stop:' + existing.contact))) {
+        return update(id, async (c) => c, scope)
+      }
+      return existing
+    }
     if (await db.get('stop:' + contact)) e = { ...e, opted_out: true }
     const c = { ...start(e, id), key, scope, contact }
     await db.save(c, true)
