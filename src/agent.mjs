@@ -1,0 +1,288 @@
+import { policy, mask, risk, optOut } from './policy.mjs'
+import { say, intro } from './copy.mjs'
+import { language, confirmed, negative, intent, validDay, schedule, parseAddress } from './nlu.mjs'
+import { Failure } from './tms.mjs'
+
+export function event(c, label, at = Date.now()) {
+  c.history.push({ at, label })
+  c.updated = at
+}
+const actions = {
+  reattempt: 'new slot',
+  prepaid: 'prepaid',
+  rto: 'return',
+  address_update: 'new address',
+  opt_out: 'opt-out',
+}
+function send(c, text, at, role = 'agent') {
+  if (c.stopped) return
+  c.messages.push({ text, role, at })
+  event(c, role === 'ops' ? 'Operator replied' : 'Agent replied', at)
+}
+export function start(e, id, now = Date.now()) {
+  const p = policy(e.brand)
+  const lang = e.customer?.preferred_language || e.language || 'en'
+  const c = {
+    id,
+    awb: e.awb,
+    ndr: e.ndr_id,
+    brand: e.brand,
+    city: e.address?.city || e.city || '',
+    name: e.customer?.name || 'Customer',
+    amount: e.cod_amount,
+    mode: e.payment_mode || 'COD',
+    attempt: e.attempt_no || 1,
+    reason: e.reason_code,
+    lang: p.languages.includes(lang) ? lang : p.languages[0],
+    created: now,
+    state: 'waiting',
+    messages: [],
+    history: [],
+    draft: {},
+    phase: e.reason_code === 'ADDRESS_ISSUE' ? 'address_update' : '',
+    outcome: null,
+  }
+  event(c, 'Delivery attempt failed', Date.parse(e.attempted_at) || now)
+  event(c, 'NDR received', now)
+  if (e.opted_out || e.customer?.opted_out) {
+    c.stopped = true
+    c.state = 'opted_out'
+    event(c, 'Contact suppressed', now)
+  } else if (
+    ![
+      'ADDRESS_ISSUE',
+      'FUTURE_DELIVERY_REQUESTED',
+      'CUSTOMER_NOT_REACHABLE',
+      'COD_NOT_READY',
+      'CUSTOMER_REFUSED',
+    ].includes(c.reason)
+  ) {
+    c.state = 'review'
+    event(c, 'Unknown reason · needs review', now)
+  } else send(c, intro(c), now)
+  return c
+}
+export function tick(c, now, delay = 3600000) {
+  if (c.state !== 'waiting' || c.stopped || c.replied) return
+  if (!c.reminded && now - c.created >= delay) {
+    c.reminded = now
+    event(c, 'One-time reminder', now)
+    send(c, say(c, 'reminder'), now)
+  } else if (c.reminded && now - c.reminded >= delay) {
+    c.state = 'review'
+    c.intent = 'no_reply'
+    event(c, 'No reply · assigned to desk', now)
+  }
+}
+function detail(c, payload) {
+  const { date, slot, line1, landmark, city, pincode } = payload
+  const when = date
+    ? new Intl.DateTimeFormat({ hi: 'hi-IN', ta: 'ta-IN' }[c.lang] || 'en-IN', {
+        timeZone: 'Asia/Kolkata',
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+      }).format(new Date(date + 'T00:00Z'))
+    : ''
+  return { when, slot: slot ? say(c, slot) : '', addr: [line1, landmark, city, pincode].join(', ') }
+}
+function reset(c) {
+  c.phase = ''
+  c.draft = {}
+  delete c.offer
+}
+function reply(c, key, now, params) {
+  send(c, say(c, key, params), now)
+}
+function handoff(c, now, label) {
+  c.state = 'review'
+  event(c, label, now)
+  reply(c, 'ops', now)
+}
+function propose(c, action, payload, now) {
+  if (!policy(c.brand).actions.includes(action) || (action === 'prepaid' && c.mode !== 'COD'))
+    return handoff(c, now, 'Action outside brand policy')
+  c.offer = { action, payload }
+  c.phase = action
+  c.state = 'confirm'
+  event(c, 'Awaiting confirmation · ' + actions[action], now)
+  reply(c, action, now, detail(c, payload))
+}
+// A pending write is saved before any TMS request. Only a positive response
+// advances the counter. Ambiguous failures keep the exact payload for replay.
+export async function flush(c, io, now = Date.now()) {
+  const { action, payload } = c.pending
+  try {
+    await io.write(c, action, payload)
+  } catch (e) {
+    const permanent = e.status >= 400 && e.status < 500 && ![408, 429].includes(e.status)
+    event(c, permanent ? 'TMS rejected update' : 'TMS response unverified', now)
+    c.state = c.stopped ? 'opted_out' : 'review'
+    if (!c.pending.attempts && !c.stopped) reply(c, 'uncertain', now)
+    c.pending.attempts = (c.pending.attempts || 0) + 1
+    c.pending.retryAt = permanent
+      ? null
+      : now + Math.min(600000, 30000 * 2 ** Math.min(5, c.pending.attempts))
+    if (!c.stopped && permanent) {
+      delete c.pending
+      reset(c)
+    }
+    return
+  }
+  delete c.pending
+  reset(c)
+  event(c, 'TMS confirmed · ' + actions[action], now)
+  if (action === 'opt_out') {
+    c.state = 'opted_out'
+    c.intent = 'opt_out'
+    return
+  }
+  c.outcome = { action, payload }
+  c.resolved = now
+  c.state = action === 'rto' ? 'returned' : 'rescued'
+  reply(c, 'done_' + action, now, detail(c, payload))
+}
+async function submit(c, io, now, op) {
+  c.pending = { ...op, retryAt: now + 60000 }
+  event(c, 'TMS write queued · ' + actions[op.action], now)
+  await io.save(c)
+  await flush(c, io, now)
+}
+export async function receive(c, text, io, now = Date.now()) {
+  if (c.stopped) return
+  const t = mask(
+    text
+      .trim()
+      .normalize('NFC')
+      .replace(/[’‘]/g, "'")
+      .replace(/[\u200B-\u200D\uFEFF]/g, ''),
+  )
+  const lang = language(t, c.lang)
+  const p = policy(c.brand)
+  c.lang = p.languages.includes(lang) ? lang : c.lang
+  c.messages.push({ text: t, role: 'customer', at: now })
+  c.replied = true
+  event(c, 'Customer replied', now)
+  if (optOut(t)) {
+    if (c.pending) c.unverified = c.pending
+    reset(c)
+    reply(c, 'done_opt_out', now)
+    c.stopped = true
+    c.state = 'opted_out'
+    c.intent = 'opt_out'
+    event(c, 'Opt-out · messaging disabled', now)
+    return submit(c, io, now, { action: 'opt_out', payload: {} })
+  }
+  if (c.pending || c.resolved || ['closed', 'human', 'review'].includes(c.state)) return
+  if (!p.languages.includes(lang)) return handoff(c, now, 'Unsupported language')
+  c.state = 'active'
+  const who = intent(t)
+  if (who === 'close_politely') {
+    reset(c)
+    c.intent = who
+    c.state = 'closed'
+    reply(c, who, now)
+    event(c, 'Abuse · chat closed', now)
+    return
+  }
+  if (who === 'ops') return handoff(c, now, 'Customer requested support')
+  if (risk.test(t) || who === 'redirect') {
+    reset(c)
+    c.intent = risk.test(t) ? 'no_promise' : 'redirect'
+    return reply(c, c.intent, now)
+  }
+  if (c.offer && confirmed(t)) {
+    const { action, payload } = c.offer
+    if (action === 'reattempt' && !validDay(payload.date, now)) {
+      reset(c)
+      return reply(c, 'invalid', now)
+    }
+    if (!p.actions.includes(action)) return handoff(c, now, 'Action no longer enabled')
+    event(c, 'Customer confirmed · ' + actions[action], now)
+    return submit(c, io, now, c.offer)
+  }
+  if (c.offer && negative(t)) {
+    reset(c)
+    event(c, 'Customer declined proposed update', now)
+    return reply(c, 'redirect', now)
+  }
+  const { date, slot } = schedule(t, now)
+  let action = who
+  if (!action && (date || slot)) action = 'reattempt'
+  if (!action && c.phase === 'address_update') action = c.phase
+  if (!action && confirmed(t))
+    action = c.reason === 'ADDRESS_ISSUE' ? 'address_update' : 'reattempt'
+  if (!action && negative(t) && c.reason === 'CUSTOMER_REFUSED') action = 'rto'
+  if (!action || ((action === 'rto' || action === 'prepaid') && !who)) {
+    reset(c)
+    c.intent = 'redirect'
+    return reply(c, 'redirect', now)
+  }
+  if (c.phase !== action) reset(c)
+  delete c.offer
+  c.intent = action
+  c.phase = action
+  if (!p.actions.includes(action)) return handoff(c, now, 'Action outside brand policy')
+  if (action === 'rto') return propose(c, action, { reason: 'Customer confirmed return' }, now)
+  if (action === 'prepaid') return propose(c, action, { mode: 'prepaid' }, now)
+  if (action === 'reattempt') {
+    const multiple =
+      [
+        /morning|subah|सुबह|காலை/i,
+        /afternoon|dopahar|दोपहर|மதிய/i,
+        /evening|sha+m|शाम|மாலை/i,
+      ].filter((re) => re.test(t)).length > 1
+    if (multiple) delete c.draft.slot
+    else if (slot) c.draft.slot = slot
+    if (date) c.draft.date = date
+    if (c.draft.date && !validDay(c.draft.date, now)) {
+      delete c.draft.date
+      event(c, 'Date outside delivery window', now)
+      return reply(c, 'invalid', now)
+    }
+    if (!c.draft.date || !c.draft.slot)
+      return reply(c, c.draft.date ? 'time' : c.draft.slot ? 'date' : 'slot', now)
+    return propose(c, action, { ...c.draft, note: 'Confirmed by customer on chat' }, now)
+  }
+  if (action === 'address_update') {
+    const a = (c.draft = parseAddress(t, c.draft))
+    if (a.pincode && a.pincode !== c.validated) {
+      let ok = false
+      try {
+        ok = /^[1-9]\d{5}$/.test(a.pincode) && (await io.service(a.pincode))
+      } catch {
+        return handoff(c, now, 'PIN service unavailable')
+      }
+      if (!ok) {
+        delete a.pincode
+        delete c.validated
+        event(c, 'PIN rejected', now)
+        return reply(c, 'badpin', now)
+      }
+      c.validated = a.pincode
+      event(c, 'PIN serviceable', now)
+    }
+    if (!a.line1 || !/\d/.test(a.line1)) return reply(c, 'line', now)
+    if (!a.landmark) return reply(c, 'landmark', now)
+    if (!a.pincode) return reply(c, 'pin', now)
+    if (!c.city) return handoff(c, now, 'City unavailable')
+    return propose(c, action, { ...a, city: c.city }, now)
+  }
+}
+export function operator(c, command, text, now = Date.now()) {
+  if (c.stopped || c.pending || c.resolved || c.state === 'closed')
+    throw new Failure(409, 'conversation_closed')
+  if (command === 'takeover') {
+    c.state = 'human'
+    reset(c)
+    event(c, 'Desk took over · automation paused', now)
+  } else if (c.state !== 'human') throw new Failure(409, 'take_over_first')
+  else if (command === 'resume') {
+    c.state = c.replied ? 'active' : 'waiting'
+    event(c, 'Automation resumed', now)
+  } else if (command === 'reply') {
+    if (risk.test(text) || /(?:https?:|www\.|@\w+|guarantee)/i.test(text))
+      throw new Failure(422, 'unsafe_reply')
+    send(c, mask(text), now, 'ops')
+  } else throw new Failure(400, 'invalid_command')
+}

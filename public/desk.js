@@ -1,0 +1,640 @@
+const icons = await (await fetch('/icons.json')).json()
+const $ = (id) => document.getElementById(id)
+const set = (id, s) => {
+  const el = $(id)
+  if (el && el.innerHTML !== s) el.innerHTML = s
+}
+const escapeHtml = (s) =>
+  String(s ?? '').replace(
+    /[&<>"']/g,
+    (v) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[v],
+  )
+const h = escapeHtml
+const ic = (name) => icons[name] || ''
+const reasons = {
+  CUSTOMER_NOT_REACHABLE: 'Not reachable',
+  ADDRESS_ISSUE: 'Address issue',
+  COD_NOT_READY: 'COD not ready',
+  FUTURE_DELIVERY_REQUESTED: 'Future delivery',
+  CUSTOMER_REFUSED: 'Customer refused',
+}
+const languages = { en: 'English', hi: 'हिन्दी', ta: 'தமிழ்', hinglish: 'Hinglish' }
+const statuses = {
+  confirm: 'Confirming',
+  active: 'In progress',
+  waiting: 'Awaiting reply',
+  review: 'Needs review',
+  human: 'With operator',
+  rescued: 'Rescued',
+  returned: 'Returned',
+  opted_out: 'Opted out',
+  closed: 'Closed',
+}
+const actions = {
+  reattempt: 'Re-attempt scheduled',
+  prepaid: 'Switched to prepaid',
+  address_update: 'Address updated',
+  rto: 'Return confirmed',
+}
+const label = (key, dict) => h(dict[key] || key)
+const clock = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  hour: 'numeric',
+  minute: '2-digit',
+  hour12: true,
+})
+const time = (t) => clock.format(t).toUpperCase()
+const date = (t) =>
+  new Date(t).toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  })
+const rel = (t) => {
+  const min = Math.max(0, Math.floor((Date.now() - t) / 60000))
+  return min < 1
+    ? 'Now'
+    : min < 60
+      ? min + 'm'
+      : min < 1440
+        ? Math.floor(min / 60) + 'h'
+        : Math.floor(min / 1440) + 'd'
+}
+const price = (n) => '₹' + Number(n).toLocaleString('en-IN')
+const duration = (ms) =>
+  ms == null
+    ? '—'
+    : ms < 60000
+      ? Math.round(ms / 1000) + 's'
+      : ms < 3600000
+        ? Math.round(ms / 60000) + 'm'
+        : Math.floor(ms / 3600000) + 'h ' + Math.floor((ms / 60000) % 60) + 'm'
+const badge = (s) => `<span class="badge ${s}">${label(s, statuses)}</span>`
+const avatar = (name) =>
+  `<span class="avatar color${name.charCodeAt(0) % 6}">${h(
+    name
+      .split(' ')
+      .slice(0, 2)
+      .map((x) => x[0])
+      .join(''),
+  )}</span>`
+let sandboxKey = '',
+  visitor = false,
+  canConnect = false
+let token = sessionStorage.opsToken || ''
+const desk = (localStorage.rescueDesk ||= crypto.randomUUID())
+let rows = [],
+  current,
+  selected = '',
+  demo = false,
+  tab = 'inbox',
+  filter = 'all',
+  query = '',
+  reason = '',
+  brand = '',
+  lang = '',
+  timer,
+  busy = false,
+  latest = '',
+  lastThread = '',
+  version = 0
+const customer = location.hash.startsWith('#chat/') ? location.hash.slice(6) : ''
+const toast = (msg) => {
+  set('toast', h(msg))
+  clearTimeout(timer)
+  timer = setTimeout(() => set('toast', ''), 4000)
+}
+async function api(path, data) {
+  const response = await fetch('/api/' + path, {
+    method: data ? 'POST' : 'GET',
+    headers: {
+      'content-type': 'application/json',
+      'x-desk-id': desk,
+      ...(sandboxKey && !customer ? { 'x-tms-key': sandboxKey } : {}),
+      ...(token ? { authorization: 'Bearer ' + token } : {}),
+    },
+    body: data ? JSON.stringify(data) : undefined,
+  })
+  const json = await response.json()
+  if (!response.ok) throw Error(json.error || 'connection_failed')
+  return json
+}
+const closed = (c) => ['rescued', 'returned', 'closed', 'opted_out'].includes(c.state)
+function stats(items) {
+  const times = items
+    .filter((x) => x.resolved)
+    .map((x) => x.resolved - x.created)
+    .sort((a, b) => a - b)
+  const n = times.length,
+    contacts = items.filter((x) => x.contacted).length,
+    count = items.filter((x) =>
+      ['reattempt', 'address_update', 'prepaid'].includes(x.action),
+    ).length
+  return {
+    contacts,
+    n,
+    count,
+    rate: contacts ? Math.round((100 * count) / contacts) : 0,
+    median: n ? (times[(n - 1) >> 1] + times[n >> 1]) / 2 : null,
+  }
+}
+function metrics() {
+  const s = stats(rows)
+  const fields = [
+    ['MessagesSquare', 'Contacted', s.contacts, 'Shipments with an outbound message'],
+    ['CircleCheckBig', 'Resolved', s.n, 'Confirmed updates, including returns'],
+    [
+      'PackageCheck',
+      'Rescue rate',
+      s.rate + '%',
+      'Confirmed rescues divided by shipments contacted',
+    ],
+    [
+      'Clock3',
+      'Median resolution',
+      duration(s.median),
+      'From the first message to a confirmed TMS update',
+    ],
+  ]
+  return fields
+    .map(
+      ([icon, name, value, desc], i) =>
+        `<section title="${desc}"><span class="metricIcon m${i}">${ic(icon)}</span><div><div>${name}</div><strong>${value}</strong></div></section>`,
+    )
+    .join('')
+}
+function shell() {
+  set(
+    'root',
+    `<header><div class="top"><div class="identity"><b>DELLI<span>V</span>ERY<i></i></b><span class="product">NDR Rescue</span></div>
+ <nav><button data-do="inbox">${ic('Inbox')}Inbox</button><button data-do="insights">${ic('ChartNoAxesCombined')}Insights</button></nav>
+ <div class="account"><span id="online"><i></i> Live</span><span class="profile" title="Operations desk">OP</span></div></div></header>
+ <main><div class="title"><h1 id="title">Rescue inbox</h1><div class="tools"><button id="mode" data-do="connect"></button><button class="outline iconBtn" title="Refresh" aria-label="Refresh" data-do="refresh">${ic('RefreshCw')}</button><button class="primary" data-do="new" id="new"></button></div></div>
+ <div class="metrics" id="metrics"></div>
+ <div class="desk" id="desk">
+ <aside class="queue"><div class="queueTop"><div class="searchRow"><label class="search">${ic('Search')}<input placeholder="Search name or AWB" id="search" aria-label="Search name or AWB"></label><button id="filter" class="outline iconBtn" aria-label="Filters" title="Filter shipments" data-do="filters">${ic('SlidersHorizontal')}</button></div>
+ <div id="chips"></div></div><div id="list"></div></aside>
+ <section class="chat" id="chat"></section>
+ <aside class="details" id="details"></aside>
+ </div><div id="insights" hidden></div></main>`,
+  )
+  $('search').oninput = (e) => {
+    query = e.target.value
+    renderList(true)
+  }
+}
+function renderList(selectFirst = false) {
+  const matches = rows.filter(
+    (x) =>
+      (!brand || x.brand === brand) &&
+      (!reason || x.reason === reason) &&
+      (!lang || x.lang === lang) &&
+      [x.name, x.awb, x.brand, x.city].join(' ').toLowerCase().includes(query.trim().toLowerCase()),
+  )
+  const group = {
+    all: matches,
+    active: matches.filter((x) => !closed(x) && x.state !== 'review'),
+    review: matches.filter((x) => x.state === 'review'),
+    done: matches.filter(closed),
+  }
+  const filtered = group[filter]
+  $('filter').classList.toggle('filtered', !!(reason || lang || brand))
+  set(
+    'chips',
+    Object.entries({ all: 'All', active: 'Active', review: 'Review', done: 'Closed' })
+      .map(
+        ([k, v]) =>
+          `<button class="${filter === k ? 'chosen' : ''}" data-filter="${k}">${v} <small>${group[k].length}</small></button>`,
+      )
+      .join(''),
+  )
+  if (selectFirst && !filtered.some((x) => x.id === selected)) {
+    selected = filtered[0]?.id || ''
+    loadThread().catch(report)
+  }
+  const markup = filtered
+    .map(
+      (
+        x,
+      ) => `<button class="row ${selected === x.id ? 'selected' : ''}" data-id="${x.id}">${avatar(x.name)}
+ <span class="rowBody"><span><strong>${h(x.name)}</strong><small>${rel(x.updated)}</small></span>
+ <span class="reason">${label(x.reason, reasons)}</span>
+ <span class="rowBottom">${badge(x.state)}<span>${h(x.brand)}</span></span></span></button>`,
+    )
+    .join('')
+  const key = markup
+  if (key !== latest) {
+    set('list', markup || '<p class="empty">No matching shipments.</p>')
+    latest = key
+  }
+}
+function bubbles(c, phone = false) {
+  let last = ''
+  return c.messages
+    .map((m) => {
+      const mine = phone ? m.role === 'customer' : m.role !== 'customer'
+      const day = date(m.at)
+      const tag =
+        last === day ? '' : `<div class="day">${day === date(Date.now()) ? 'Today' : day}</div>`
+      last = day
+      return (
+        tag +
+        `<div class="bubble ${mine ? 'mine' : 'other'}">${m.role === 'ops' ? '<b>Ops desk</b>' : ''}${h(m.text)}<span class="stamp">${time(m.at)} ${mine ? ic('CheckCheck') : ''}</span></div>`
+      )
+    })
+    .join('')
+}
+function compose(placeholder) {
+  return `<form class="compose" id="composer"><input maxlength="510" autocomplete="off" aria-label="${placeholder}" required name="text" placeholder="${placeholder}"><button aria-label="Send message" title="Send" class="send">${ic('Send')}</button></form>`
+}
+function timeline(c) {
+  const list = c.history.map((e) => ({ ...e }))
+  return list
+    .reverse()
+    .map(
+      (e) =>
+        `<li><span>${h(e.label)}</span><time title="${date(e.at)} IST">${time(e.at)}</time></li>`,
+    )
+    .join('')
+}
+function details(c) {
+  const line = (name, value) =>
+    `<div class="field"><span>${name}</span><strong>${value}</strong></div>`
+  return `<div class="detailSection"><h3>${ic('Package')} Shipment details <button class="smallOnly" data-do="hideDetails" aria-label="Close details">${ic('X')}</button></h3>
+ <div class="awb">${h(c.awb)}<button title="Copy AWB" aria-label="Copy AWB" data-do="copy">${ic('Copy')}</button></div>
+ ${line('Brand', h(c.brand))}${line('City', h(c.city))}${line('COD amount', price(c.amount))}${line('Attempt', h(c.attempt))}${line('Reason', label(c.reason, reasons))}
+ ${c.outcome ? `<div class="outcome">${ic('CircleCheckBig')}${label(c.outcome.action, actions)}</div>` : ''}
+ </div><div class="detailSection timeline"><h3>${ic('History')} Timeline</h3><ol>${timeline(c)}</ol></div>`
+}
+function renderThread(c) {
+  const human = c.state === 'human',
+    isClosed = closed(c)
+  const key = [c.id, c.state, c.lang, c.unverified].join(':')
+  if (lastThread !== key) {
+    set(
+      'chat',
+      `<div class="chatHead"><button data-do="back" class="mobileOnly" aria-label="Back to inbox">${ic('ArrowLeft')}</button>${avatar(c.name)}<div class="who"><strong>${h(c.name)}</strong><div>${ic('Languages')} ${label(c.lang, languages)} <span>·</span> ${h(c.city)}</div></div>
+   ${!isClosed && !c.unverified ? `<button class="outline take" data-do="${human ? 'resume' : 'takeover'}">${ic(human ? 'Bot' : 'Hand')}${human ? 'Resume agent' : 'Take over'}</button>` : badge(c.state)}
+   <button class="smallOnly" data-do="details" aria-label="Shipment details">${ic('PanelRight')}</button>
+   </div><div class="thread" id="thread"></div><div class="chatFoot">${human ? compose('Reply as operator') : `<span>${ic(isClosed ? 'LockKeyhole' : c.state === 'review' ? 'Headset' : 'Bot')}${isClosed ? 'Chat closed' : c.state === 'review' ? 'Needs review' : 'Agent active'}</span>`}
+   <a href="#chat/${c.id}" target="_blank" rel="noopener" title="Open customer chat">${human ? 'Customer view' : 'Customer chat'} ${ic('ExternalLink')}</a></div>`,
+    )
+    lastThread = key
+  }
+  updateBubbles(c)
+  set('details', details(c))
+}
+function updateBubbles(c, phone = false) {
+  const s = bubbles(c, phone)
+  if ($('thread').dataset.key !== s) {
+    const el = $('thread'),
+      nearEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 110
+    el.innerHTML = s
+    el.dataset.key = s
+    if (nearEnd) el.scrollTop = el.scrollHeight
+  }
+}
+async function loadThread() {
+  const id = selected
+  if (!id) {
+    lastThread = ''
+    current = null
+    set('chat', '<div class="empty">Select a shipment to view the conversation.</div>')
+    set('details', '')
+    return
+  }
+  const c = await api('ops/' + id)
+  if (selected !== id) return
+  current = c
+  renderThread(c)
+}
+function insights() {
+  const s = stats(rows)
+  const cost = rows.reduce((n, x) => n + 0.35 * x.outbound + 8 * Number(x.review), 0)
+  const table = (heading, dict, key) =>
+    `<section><h2>${heading}</h2>${Object.entries(dict)
+      .map(([v, name]) => {
+        const items = rows.filter((x) => x[key] === v)
+        if (!items.length) return ''
+        const data = stats(items)
+        return `<div class="barRow"><div>${h(name)}<span>${data.count} of ${data.contacts} rescued</span></div><progress value="${data.rate}" max="100"></progress><b>${data.rate}%</b></div>`
+      })
+      .join('')}</section>`
+  return (
+    table('Rescue by failure reason', reasons, 'reason') +
+    table('Rescue by language', languages, 'lang') +
+    `<section><h2>Estimated cost per rescue</h2><strong class="large">${s.count ? price((cost / s.count).toFixed(2)) : '—'}</strong><p>${price(cost.toFixed(2))} estimated spend across ${s.count} rescues. Assumes ₹0.35 per outbound message and ₹8 per desk review. Excludes hosting and any delivery charges.</p></section>
+ <section><h2>How to read these numbers</h2><p>Resolved includes returns. Rescue rate counts confirmed re-attempts, address changes and prepaid switches over contacted shipments. Final delivery depends on the courier scan. Times use IST.</p></section>`
+  )
+}
+async function refresh() {
+  if (customer) return phone()
+  const ticket = ++version
+  const data = await api('ops')
+  if (ticket !== version) return
+  rows = data.rows
+  demo = data.demo
+  visitor = data.visitor
+  canConnect = data.canConnect
+  if (!$('desk')) shell()
+  set('online', '<i></i> Live')
+  document
+    .querySelectorAll('nav button')
+    .forEach((el) => el.classList.toggle('activeTab', el.dataset.do === tab))
+  set(
+    'new',
+    demo
+      ? ic('Plus') + 'New chat'
+      : visitor
+        ? ic('Plus') + 'Open AWB'
+        : ic('RefreshCw') + 'Poll feed',
+  )
+  set(
+    'mode',
+    ic('FlaskConical') +
+      (demo ? 'Demo data' : 'TMS sandbox') +
+      (canConnect ? ic('ChevronDown') : ''),
+  )
+  $('mode').disabled = !canConnect
+  $('mode').title = canConnect ? 'Switch between demo and TMS sandbox' : 'Dedicated TMS desk'
+  set('metrics', metrics())
+  set('title', tab === 'inbox' ? 'Rescue inbox' : 'Rescue insights')
+  $('desk').hidden = tab !== 'inbox'
+  $('insights').hidden = tab === 'inbox'
+  if (tab === 'insights') {
+    set('insights', insights())
+    return
+  }
+  if (!selected && !query && !brand && !reason && !lang && filter === 'all') selected = rows[0]?.id
+  renderList()
+  await loadThread()
+}
+async function phone() {
+  const c = await api('chat/' + customer)
+  if (!$('thread')) {
+    set(
+      'root',
+      `<div class="phone"><section><div class="phoneTop"><img width="40" src="/logo.svg" alt=""><div><strong>Dellivery</strong><small>${h(c.brand)} · Delivery support</small></div>${ic('BadgeCheck')}</div><div class="thread" id="thread"></div><div id="phoneFoot"></div></section></div>`,
+    )
+  }
+  updateBubbles(c, true)
+  const mode = c.stopped ? 'stopped' : closed(c) ? 'closed' : 'open'
+  if ($('phoneFoot').dataset.mode !== mode) {
+    set(
+      'phoneFoot',
+      c.stopped
+        ? '<div class="empty">You opted out of messages.</div>'
+        : compose(mode === 'closed' ? 'Chat closed · send STOP to opt out' : 'Type a message'),
+    )
+    $('phoneFoot').dataset.mode = mode
+  }
+}
+function modal(title, form, content, submit) {
+  set(
+    'dialog',
+    `<form id="${form}"><h2>${title}<button type="button" data-do="close" aria-label="Close">${ic('X')}</button></h2>${content}<button class="primary">${submit}</button></form>`,
+  )
+  if (!$('dialog').open) $('dialog').showModal()
+}
+function select(name, title, dict, value, all = true) {
+  return `<label>${title}<select name="${name}">${all ? '<option value="">All</option>' : ''}${Object.entries(
+    dict,
+  )
+    .map(([k, v]) => `<option value="${h(k)}" ${k === value ? 'selected' : ''}>${h(v)}</option>`)
+    .join('')}</select>${ic('ChevronDown')}</label>`
+}
+function report(e) {
+  if ($('dialog').open) {
+    const notice = document.createElement('p')
+    notice.className = 'formError'
+    notice.textContent =
+      {
+        no_open_ndr: 'No open NDR for this AWB.',
+        tms_401: 'Check the sandbox key.',
+        tms_403: 'Check the sandbox key.',
+        tms_unavailable: 'TMS is temporarily unavailable. Please retry shortly.',
+      }[e.message] || 'Could not open this shipment. Check the key and AWB.'
+    $('dialog').querySelector('.formError')?.remove()
+    $('dialog').querySelector('.primary').before(notice)
+    return
+  }
+  if (e.message === 'operator_required') {
+    modal(
+      'Operator access',
+      'login',
+      '<label>Access token<input type="password" name="token" required></label>',
+      'Sign in',
+    )
+    return
+  }
+  if ($('online')) set('online', 'Offline')
+  const msg =
+    {
+      unsafe_reply: 'Promises, contact details and external links are blocked.',
+      conversation_closed: 'This shipment is locked. Refreshing…',
+      unknown_conversation: 'Conversation unavailable.',
+      busy_retry: 'Update in progress. Try again shortly.',
+    }[e.message] || 'Couldn’t update the desk. Please retry.'
+  if (!current && !$('thread'))
+    set(
+      'root',
+      '<div class="empty">' +
+        msg +
+        ' <button class="outline" data-do="refresh">Retry</button></div>',
+    )
+  toast(msg)
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button')
+  if (!b || busy) return
+  const cmd = b.dataset.do
+  try {
+    if (b.dataset.id) {
+      selected = b.dataset.id
+      renderList()
+      $('desk').classList.add('read')
+      await loadThread()
+      return
+    }
+    if (b.dataset.filter) {
+      filter = b.dataset.filter
+      renderList(true)
+      return
+    }
+    switch (cmd) {
+      case 'back':
+        $('desk').classList.remove('read')
+        break
+      case 'details':
+        $('desk').classList.add('showDetails')
+        break
+      case 'hideDetails':
+        $('desk').classList.remove('showDetails')
+        break
+      case 'inbox':
+      case 'insights':
+        tab = cmd
+        await refresh()
+        break
+      case 'close':
+        $('dialog').close()
+        break
+      case 'copy':
+        await navigator.clipboard.writeText(current.awb)
+        toast('AWB copied')
+        break
+      case 'refresh':
+        await refresh()
+        toast('Up to date')
+        break
+      case 'connect':
+        if (visitor) {
+          sandboxKey = ''
+          selected = ''
+          filter = 'all'
+          reason = brand = lang = query = ''
+          $('search').value = ''
+          await refresh()
+          toast('Disconnected from sandbox')
+          return
+        }
+        modal(
+          'Connect TMS sandbox',
+          'connect',
+          '<p>View conversations for your own test tenant or open a shipment. Your key stays in this tab until reload. The server encrypts it for follow-up writes.</p><label>Sandbox API key<input type="password" name="key" autocomplete="off" required maxlength="512"></label><label>AWB (optional)<input name="awb" autocomplete="off" maxlength="100"></label>',
+          'Connect',
+        )
+        break
+      case 'new':
+        if (visitor) {
+          modal(
+            'Open a shipment',
+            'openAWB',
+            '<label>AWB<input name="awb" required autocomplete="off" maxlength="100"></label><p>Reads an open NDR and starts its chat. Confirmed changes write to the sandbox.</p>',
+            'Open conversation',
+          )
+          break
+        }
+        if (!demo) {
+          const result = await api('ops/poll', {})
+          toast(result.events + ' events checked')
+          await refresh()
+          return
+        }
+        modal(
+          'New demo chat',
+          'newDemo',
+          select(
+            'reason',
+            'Failed delivery reason',
+            Object.fromEntries(Object.values(reasons).map((x, i) => [i, x])),
+            '0',
+            false,
+          ) + '<p>Start a simulated shipment. Open Customer chat to reply as the recipient.</p>',
+          'Start conversation',
+        )
+        break
+      case 'filters':
+        modal(
+          'Filter shipments',
+          'apply',
+          select(
+            'brand',
+            'Brand',
+            Object.fromEntries([...new Set(rows.map((x) => x.brand))].sort().map((b) => [b, b])),
+            brand,
+          ) +
+            select('reason', 'Failure reason', reasons, reason) +
+            select('lang', 'Language', languages, lang) +
+            '<button type="button" data-do="reset">Clear filters</button>',
+          'Apply filters',
+        )
+        break
+      case 'reset':
+        brand = reason = lang = query = ''
+        $('search').value = ''
+        filter = 'all'
+        $('dialog').close()
+        renderList(true)
+        break
+      case 'takeover':
+      case 'resume':
+        busy = true
+        await api('ops/' + selected, { command: cmd })
+        await refresh()
+        toast(cmd === 'takeover' ? 'Agent paused. You can reply now.' : 'Agent resumed.')
+        break
+    }
+  } catch (err) {
+    report(err)
+  } finally {
+    busy = false
+  }
+})
+document.addEventListener('submit', async (e) => {
+  e.preventDefault()
+  if (busy) return
+  const form = e.target,
+    d = Object.fromEntries(new FormData(form))
+  busy = true
+  const btn = form.querySelector('.primary,.send')
+  if (btn) btn.disabled = true
+  try {
+    if (form.id === 'composer') {
+      if (!d.text.trim()) return
+      await api(customer ? 'chat/' + customer : 'ops/' + selected, {
+        text: d.text,
+        command: 'reply',
+      })
+      form.reset()
+    }
+    if (form.id === 'login') {
+      sessionStorage.opsToken = token = d.token
+    }
+    if (['connect', 'openAWB'].includes(form.id)) {
+      const key = d.key?.trim() || sandboxKey
+      const result = d.awb?.trim()
+        ? await api('eval/conversations', { awb: d.awb.trim(), tms_api_key: key })
+        : null
+      sandboxKey = key
+      selected = result?.conversation_id || ''
+      filter = 'all'
+      reason = brand = lang = query = ''
+      $('search').value = ''
+      if (selected) $('desk').classList.add('read')
+      form.reset()
+    }
+    if (form.id === 'apply') {
+      brand = d.brand
+      reason = d.reason
+      lang = d.lang
+      renderList(true)
+    }
+    if (form.id === 'newDemo') {
+      const result = await api('ops/demo', d)
+      selected = result.id
+      filter = 'all'
+      reason = brand = lang = query = ''
+      $('search').value = ''
+      $('desk').classList.add('read')
+      $('list').scrollTop = 0
+    }
+    $('dialog').close()
+    await refresh()
+    if (form.id === 'composer') form.querySelector('input')?.focus()
+  } catch (err) {
+    report(err)
+  } finally {
+    busy = false
+    if (btn) btn.disabled = false
+  }
+})
+await refresh().catch(report)
+setInterval(() => {
+  if (!busy && !document.hidden && !$('dialog').open) refresh().catch(report)
+}, 4500)
+window.addEventListener('focus', () => {
+  if (!busy) refresh().catch(report)
+})
+window.addEventListener('hashchange', () => location.reload())
