@@ -3,6 +3,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { localStore } from './src/local.mjs'
 import { createApp } from './src/app.mjs'
+import { configureVoice } from './telephony.mjs'
 
 if (existsSync('.env')) process.loadEnvFile()
 const env = process.env
@@ -18,7 +19,7 @@ const db = localStore(
   env.STORAGE_SECRET,
   Number(env.REMINDER_MINUTES || 60) * 60000,
 )
-const app = createApp(db, env)
+const app = createApp(db, env, fetch, { provider: await configureVoice(env, db) })
 const files = {
   '/icons.json': ['icons.json', 'application/json'],
   '/lucide-LICENSE.txt': ['lucide-LICENSE.txt', 'text/plain'],

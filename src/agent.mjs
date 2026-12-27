@@ -80,6 +80,7 @@ export function tick(c, now, delay = 3600000) {
   const due = c.reminderAt || c.created + delay
   if (!c.reminded && now >= due) {
     c.reminded = due
+    c.reminderProcessedAt = now
     event(c, 'One-time reminder', due)
     send(c, c.queuedReminder || say(c, 'reminder'), due)
     delete c.queuedReminder

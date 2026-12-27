@@ -135,6 +135,7 @@ export class Store {
       reviewAt: c.reviewAt,
       reminderAt: c.reminderAt,
       reminded: !!c.reminded,
+      voiceStatus: c.voice?.status,
       firstContactMs:
         c.failedAt && c.messages[0]?.role === 'agent' && created >= c.failedAt
           ? created - c.failedAt
@@ -159,11 +160,15 @@ export class Store {
     }
     const due = c.pending
       ? c.pending.retryAt
-      : c.state === 'waiting' && !c.stopped
-        ? c.reminded
-          ? c.reviewAt || c.reminded + this.delay
-          : c.reminderAt || c.created + this.delay
-        : null
+      : c.voice?.expires
+        ? c.voice.expires
+        : c.voice?.status === 'planned' && c.state === 'review'
+          ? c.voice.at
+          : c.state === 'waiting' && !c.stopped
+            ? c.reminded
+              ? c.reviewAt || c.reminded + this.delay
+              : c.reminderAt || c.created + this.delay
+            : null
     return [id, scope, contact, JSON.stringify(summary), await this.seal(c, id), updated, due]
   }
   async save(c, insert = false) {
@@ -213,7 +218,13 @@ export class Store {
       })
       .sort((a, b) => b.updated - a.updated)
   }
-  async due(now, limit = 25) {
+  async due(now, limit = 25, remindersOnly = false) {
+    if (remindersOnly)
+      return this.sql(
+        "SELECT id FROM cases WHERE due<=? AND json_extract(summary,'$.state')='waiting' ORDER BY due LIMIT ?",
+        now,
+        limit,
+      )
     return this.sql('SELECT id FROM cases WHERE due<=? ORDER BY due LIMIT ?', now, limit)
   }
 }

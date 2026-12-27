@@ -21,6 +21,8 @@ flowchart TD
   DB -->|Summary and timeline| Desk["Ops console"]
   Desk -->|Take over, propose or resume| Agent
   Timer["Due job check"] -->|One reminder, handoff, retry| Agent
+  Timer -->|Consented, no response| Voice["Browser IVR or dedicated Node dialler"]
+  Voice -->|Chat, staff or STOP| Agent
   Agent -->|Reply| Customer
 ```
 
@@ -78,7 +80,9 @@ The web chat asks for an updated customer view in the POST response. This saves 
 
 [Slot extraction](src/schedule.mjs) recognises ISO and Indian day-first dates, English month names, relative days and clock times. The pilot maps 06:00–11:59 to morning, 12:00–16:59 to afternoon and 17:00–21:59 to evening. These are interpretation assumptions. Only the named window appears in the confirmation and write. The TMS contract supplies no exact-time guarantee or same-day hub cut-off. Conflicting times and invalid dates require a new answer.
 
-The web inbox queues the localised reminder text and both deadlines on ingestion. A reply, suppression or takeover removes the queued text. The list projects due reminders and handoffs from stored timestamps, including the outbound count. Opening the case or processing a due job materialises them once under the case lease. A late reply gets one acknowledgement and stays with the desk. The timeline shows effective deadlines. Wall-clock delivery outside the browser would require an outbound provider and an unattended worker.
+The web inbox queues the localised reminder text and both deadlines on ingestion. A reply, suppression or takeover removes the queued text. The list projects due reminders and handoffs from stored timestamps, including the outbound count. Opening the case or processing a due job materialises them once under the case lease. A late reply gets one acknowledgement and stays with the desk. The timeline shows effective deadlines. Short demos register background tasks as soon as a case is created. Durable sweeps pick up waiting cases. A separate audit read reports actual processing time and source without running a timer.
+
+The [voice module](src/voice.mjs) runs only after silence and desk referral. The synthetic profile rings in the customer browser. A [Node-only adapter](telephony.mjs) uses one approved AWB and recipient. A persistent claim is inserted before submitting to the carrier. A crash can lose one call but cannot trigger an automatic redial. Signed callbacks verify the configured origin, account, opaque reference and provider call ID. The menu routes to chat, staff or opt-out. No key authorises a shipment change. See [timing and pilot limits](docs/voice.md).
 
 ## After a booking
 
@@ -94,7 +98,7 @@ RTO among checked final scans is a diagnostic. Selection bias and incomplete fol
 | --- | --- | --- |
 | Poll and persist the next page | Recovers from dropped webhooks | 2,000 records need 40 reads. A shifting feed can skip rows until the next sweep. Writes share the quota |
 | Local character-trigram similarity, deterministic fields and templates | Predictable confirmation, inspectable decisions, no external AI billing or prompt leakage | New slang, code-switching and compound requests can confuse it. Fresh paraphrases belong in regression tests |
-| Shared state machine across runtimes | Test the same decisions locally and on the deployed link | Hosted demo processes due work on requests. Continuous service requires the included Node loop or a configured Worker cron trigger |
+| Shared state machine across runtimes | Test the same decisions locally and on the deployed link | Short waits fit the hosted background window. Longer waits depend on sweep cadence and capacity. Use Node or a Worker cron for a dedicated feed |
 | One encrypted case document | Simple recovery and ordered per-case history | Full-document rewrites and summary scans suit pilot volumes. Production should separate append-only events, page the inbox and set retention limits |
 | Open synthetic demo, tenant-scoped sandbox desk | Evaluators can try both sides without a login | Customer links are bearer capabilities. Production needs expiry, operator identity, abuse limits and audited access |
 | Count confirmed interventions immediately | Provides a leading operations metric | Only a later delivered scan and a control cohort can establish incremental RTO reduction |

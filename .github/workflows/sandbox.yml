@@ -15,4 +15,4 @@ jobs:
       - name: Read back one test booking after repeated consent
         env:
           SMOKE_TMS_KEY: ${{ secrets.SMOKE_TMS_KEY }}
-        run: node scripts/smoke.mjs https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site
+        run: node scripts/smoke.mjs https://dellivery-ndr-rescue-desk.almondmarshmallow16.chatgpt.site

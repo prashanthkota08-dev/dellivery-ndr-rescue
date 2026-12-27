@@ -1,4 +1,4 @@
-import { TMS, Failure, digest } from './tms.mjs'
+import { TMS, Failure, digest, sleep } from './tms.mjs'
 import { start, receive, flush, tick, operator, event, deskProposal } from './agent.mjs'
 import { seed, demoEvent } from './demo.mjs'
 import { optOut, policy, customerText, digits } from './policy.mjs'
@@ -6,6 +6,7 @@ import { say } from './copy.mjs'
 import { demoClient, receipt } from './receipts.mjs'
 import { choices, dates } from './choices.mjs'
 import { accepts } from './nlu.mjs'
+import { advanceVoice, planVoice, voiceInput, voiceView } from './voice.mjs'
 
 const json = (data, status = 200) =>
   Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } })
@@ -45,6 +46,9 @@ const publicCase = ({
   incident,
   lateReply,
   scan,
+  voice,
+  reminderSource,
+  reminderProcessedAt,
 }) => ({
   id,
   awb,
@@ -71,12 +75,16 @@ const publicCase = ({
   incident,
   lateReply,
   scan,
+  voice: voiceView({ voice }),
+  reminderSource,
+  reminderProcessedAt,
   proposal: offer?.fromDesk ? offer.action : null,
   allowed: policy(brand).actions.filter((a) => a !== 'prepaid' || mode === 'COD'),
   dates: dates(),
 })
 
-export function createApp(db, env, transport = fetch) {
+export function createApp(db, env, transport = fetch, options = {}) {
+  const { provider, waitUntil } = options
   const live = env.TMS_API_KEY
   const scopeFor = (key) => (key ? digest(key) : 'demo')
   function client(key) {
@@ -114,12 +122,19 @@ export function createApp(db, env, transport = fetch) {
     }
     if (await db.get('stop:' + contact)) e = { ...e, opted_out: true }
     const c = { ...start(e, id), key, scope, contact }
-    const delay = demoScope && settings.fast ? 15000 : db.delay
+    const delay = demoScope && settings.voice ? 8000 : demoScope && settings.fast ? 15000 : db.delay
     c.reminderAt = c.created + delay
     c.reviewAt = c.reminderAt + delay
     if (c.state === 'waiting') c.queuedReminder = say(c, 'reminder')
     c.dropReceipt = !!(demoScope && settings.dropReceipt)
+    if (demoScope && settings.voice && !key) planVoice(c, 'browser')
+    if (settings.poll && live && key === live && provider && (await provider.allowed(c)))
+      planVoice(c, 'phone')
     await db.save(c, true)
+    // The short demo fits inside the host's post-response execution window.
+    // Long pilot windows are processed by the durable queue and scheduled sweep.
+    if (waitUntil && demoScope && (settings.fast || settings.voice))
+      waitUntil(wake(c.id, settings.voice ? [c.reminderAt, c.reviewAt] : [c.reminderAt]))
     return c
   }
   async function poll(pages = 1) {
@@ -131,7 +146,7 @@ export function createApp(db, env, transport = fetch) {
         n = 0
       for await (const page of client(live).pages(Number(await db.get(k)) || 1)) {
         for (const e of page.items) {
-          await ingest(e, live)
+          await ingest(e, live, null, { poll: true })
           total++
         }
         await db.put(k, page.next || 1)
@@ -155,7 +170,7 @@ export function createApp(db, env, transport = fetch) {
       return { events: batch.length, more: more || !!next }
     })
   }
-  async function update(id, fn, scope = null) {
+  async function update(id, fn, scope = null, source = 'interaction') {
     return db.locked(id, async () => {
       const { item: c, suppressed } = await db.readWithSuppression(id)
       if (!c || (scope && scope !== c.scope)) throw new Failure(404, 'unknown_conversation')
@@ -171,7 +186,10 @@ export function createApp(db, env, transport = fetch) {
         c.state = 'opted_out'
         event(c, 'Further contact suppressed')
       }
+      const wasReminded = c.reminded
       const result = await fn(c)
+      if (c.reminded && !wasReminded) c.reminderSource = source
+      if (c.voice) await advanceVoice(c, db, provider, source === 'background')
       if (c.replied || c.stopped || c.state !== 'waiting') delete c.queuedReminder
       await db.save(c)
       return result
@@ -187,6 +205,7 @@ export function createApp(db, env, transport = fetch) {
           (row.reminded
             ? row.reviewAt || row.reminded + db.delay
             : row.reminderAt || row.created + db.delay)) ||
+        (row.voice?.expires && row.voice.expires <= Date.now()) ||
         suppressed)
     ) {
       return update(
@@ -212,6 +231,7 @@ export function createApp(db, env, transport = fetch) {
       messages: c.messages,
       state: c.state,
       canDispute: !!c.resolved && !c.incident && !c.stopped,
+      voice: voiceView(c, true),
       stopped: c.stopped,
       offerVersion: versionFor(c),
       choices: choices(c, now),
@@ -243,15 +263,27 @@ export function createApp(db, env, transport = fetch) {
       scope,
     )
   }
-  async function timers(limit = 25) {
+  async function wake(id, times) {
+    for (const at of times) {
+      await sleep(Math.max(0, at - Date.now()) + 60)
+      await update(id, async (c) => tick(c, Date.now(), db.delay), null, 'background')
+    }
+  }
+  async function timers(limit = 25, source = 'background') {
     const now = Date.now()
-    const due = await db.due(now, limit)
+    const due = await db.due(now, limit, source === 'sweep')
     for (const row of due) {
       try {
-        await update(row.id, async (c) => {
-          if (c.pending?.retryAt && c.pending.retryAt <= now) await flush(c, io(c), now)
-          else tick(c, now, db.delay)
-        })
+        await update(
+          row.id,
+          async (c) => {
+            if (c.pending?.retryAt && c.pending.retryAt <= now) {
+              if (source !== 'sweep') await flush(c, io(c), now)
+            } else tick(c, now, db.delay)
+          },
+          null,
+          source,
+        )
       } catch {
         // A busy or unreadable case must not starve the rest of the batch.
         console.warn('Due case deferred. Will retry on the next pass.')
@@ -259,12 +291,43 @@ export function createApp(db, env, transport = fetch) {
     }
     return due.length
   }
+  async function chooseVoice(c, key) {
+    voiceInput(c, key)
+    if (key === '9') {
+      await db.put('stop:' + c.contact, 1)
+      await receive(c, 'STOP', io(c))
+    }
+  }
+  async function callback(req, ref, phase) {
+    return provider.callback(req, ref, phase, async (sid, key) => {
+      const id = await db.get('voice:' + ref)
+      if (!id) return null
+      return update(id, async (c) => {
+        const v = c.voice
+        if (!v || v.channel !== 'phone' || v.ref !== ref || v.sid !== sid || c.stopped) return null
+        // A signed opt-out from a connected call wins even if a turn raced it.
+        if (key === '9') {
+          v.expires = null
+          v.status = 'opted_out'
+          await db.put('stop:' + c.contact, 1)
+          await receive(c, 'STOP', io(c))
+          return null
+        }
+        if (!v.expires || v.expires <= Date.now() || c.replied || c.state !== 'review') return null
+        if (key === 'answer' && v.status === 'connected') return { lang: c.lang }
+        await chooseVoice(c, key)
+        return { lang: c.lang }
+      })
+    })
+  }
   async function route(req) {
     const url = new URL(req.url),
       path = url.pathname,
       post = req.method === 'POST'
     if (!['GET', 'POST'].includes(req.method)) throw new Failure(405, 'method')
     if (path === '/api/health') return json({ ok: true, eval: env.ENABLE_EVAL === '1' })
+    const hook = path.match(/^\/api\/voice\/([a-f0-9-]{36})\/(answer|input|finished)$/)
+    if (provider && hook) return callback(req, hook[1], hook[2])
     let body = {}
     if (post) {
       if (!req.headers.get('content-type')?.includes('application/json'))
@@ -277,6 +340,15 @@ export function createApp(db, env, transport = fetch) {
       }
       if (!body || typeof body !== 'object') throw new Failure(400, 'invalid_input')
     }
+    if (path === '/api/jobs/reminders' && post && waitUntil && !provider && !live) {
+      // No recipient, clock, message, or shipment can be supplied by the caller.
+      // This is the same due-only pass used by the public web inbox.
+      const checked = await timers(6, 'sweep')
+      await db.put('last-reminder-sweep', Date.now())
+      return json({ ok: true, checked })
+    }
+    if (path === '/api/jobs/reminders' && !post && waitUntil)
+      return json({ lastSweep: Number(await db.get('last-reminder-sweep')) || null })
     if (path.startsWith('/api/eval/')) {
       if (env.ENABLE_EVAL !== '1' || !post) throw new Failure(404, 'disabled')
       if (path === '/api/eval/conversations') {
@@ -294,6 +366,17 @@ export function createApp(db, env, transport = fetch) {
       const m = path.match(/^\/api\/eval\/conversations\/([a-f0-9]{64})\/messages$/)
       if (m) return json(await inbound(m[1], requireValue(body.text, 1500)))
       throw new Failure(404, 'unknown_route')
+    }
+    const call = path.match(/^\/api\/chat\/([a-f0-9]{64})\/voice$/)
+    if (call && post) {
+      const key = requireValue(body.key, 8)
+      if (!['answer', 'hangup', '1', '2', '9'].includes(key)) throw new Failure(400, 'invalid_key')
+      const view = await update(call[1], async (c) => {
+        if (c.key || c.voice?.channel !== 'browser') throw new Failure(404, 'unknown_call')
+        await chooseVoice(c, key)
+        return chatView(c)
+      })
+      return json(view)
     }
     const chat = path.match(/^\/api\/chat\/([a-f0-9]{64}|demo-\d+)$/)
     if (chat) {
@@ -343,9 +426,24 @@ export function createApp(db, env, transport = fetch) {
         id: (
           await ingest(e, null, scope, {
             fast: body.scenario === 'quiet',
+            voice: body.scenario === 'voice',
             dropReceipt: body.scenario === 'lost',
           })
         ).id,
+      })
+    }
+    const audit = path.match(/^\/api\/ops\/([a-f0-9]{64})\/delivery$/)
+    if (audit && !post) {
+      // Deliberately avoid tick and list projections. This proves background work.
+      const c = await db.read(audit[1])
+      if (!c || c.scope !== scope) throw new Failure(404, 'unknown_conversation')
+      return json({
+        at: c.reminderAt,
+        processedAt: c.reminderProcessedAt,
+        source: c.reminderSource,
+        reminders: c.history.filter((e) => e.label === 'One-time reminder').length,
+        voice: voiceView(c),
+        state: c.state,
       })
     }
     const ops = path.match(/^\/api\/ops\/([\w-]+)$/)

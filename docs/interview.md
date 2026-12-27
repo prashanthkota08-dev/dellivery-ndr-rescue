@@ -5,7 +5,7 @@ Practise with the actual code open. Explain the behaviour in your own words, the
 | Time | Show | Question to answer aloud |
 | --- | --- | --- |
 | 0–2 min | [Discovery](discovery.md) | What makes a shipment recoverable, and which number shows real business impact? |
-| 2–5 min | [Public app](https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site) | Can a customer correct an invalid PIN without repeating the address? |
+| 2–5 min | [Public app](https://dellivery-ndr-rescue-desk.almondmarshmallow16.chatgpt.site) | Can a customer correct an invalid PIN without repeating the address? |
 | 5–8 min | [Routing](../src/app.mjs), [intent model](../src/nlu.mjs) and [agent](../src/agent.mjs) | Where is an inbound message converted into a proposal? What changes after consent? |
 | 8–11 min | [Client](../src/tms.mjs), [storage](../src/store.mjs) and [fault tests](../tests/rescue.test.mjs) | How do a lost receipt, restart and two simultaneous confirmations differ? |
 | 11–14 min | [Policies](../src/policy.mjs), [desk](../public/desk.js) and [field tests](../tests/field.test.mjs) | Can a human override STOP? Could declining prepaid accidentally cancel an order? |
@@ -59,7 +59,11 @@ The sample wording was inspected during development. Replay uses a fixed Monday,
 
 **What happens while nobody is watching?**
 
-The Node service runs timers every five seconds and polls a configured tenant. The hosted demo checks due jobs when API traffic arrives. Without requests, deadlines can slip on that deployment. An unattended live rollout needs a scheduled trigger or the continuously running service, plus queue-age alerts.
+The Node service checks every five seconds. The hosted Worker registers background work for short demo waits. The normal 60-minute deadline is stored in the database for a separate sweep. Show `scripts/check-voice.mjs`. It leaves the inbox closed for 22 seconds and checks the persisted processing time using a read that never runs the timer. Track delay between deadline and recorded processing time.
+
+**Does the public demo call a real phone?**
+
+The browser receives a spoken keypad menu. The optional Node dialler is limited to one consented shipment and a matching recipient. Explain how an ambiguous carrier response could cause two calls, why a durable claim blocks an automatic redial and why choice 1 can only resume chat. Show [voice verification](voice.md).
 
 **How would you prove value?**
 

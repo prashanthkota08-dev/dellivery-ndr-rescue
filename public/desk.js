@@ -308,14 +308,23 @@ function details(c) {
        ? '<button class="outline scan" data-do="scan">Simulate final scan</button>'
        : ''
  }
+ ${c.voice ? '<div class="scenario"><b>Voice call · ' + h(c.voice.status.replaceAll('_', ' ')) + '</b>' + (c.voice.channel === 'browser' ? 'In-browser call · no phone number used' : 'Opt-in phone call') + '</div>' : ''}
+ ${c.reminderProcessedAt ? '<p class="scenario">One reminder · ' + h(c.reminderSource || 'inbox') + ' · ' + h(date(c.reminderProcessedAt)) + '</p>' : ''}
  ${writeInfo(c)}</div><div class="detailSection timeline"><h3>${ic('History')} Timeline</h3><ol>${timeline(c)}</ol></div>`
 }
 function renderThread(c) {
   const human = c.state === 'human',
     isClosed = closed(c)
-  const key = [c.id, c.state, c.lang, c.unverified, c.proposal, c.scan?.result, !!c.incident].join(
-    ':',
-  )
+  const key = [
+    c.id,
+    c.state,
+    c.lang,
+    c.unverified,
+    c.proposal,
+    c.scan?.result,
+    !!c.incident,
+    c.voice?.status,
+  ].join(':')
   if (lastThread !== key) {
     set(
       'chat',
@@ -325,7 +334,8 @@ function renderThread(c) {
    </div><div class="thread" id="thread"></div>
    ${c.incident && !isClosed ? '<div class="proposeBar alert">Disputed update · Check with dispatch before changing the booking.</div>' : human ? `<div class="proposeBar"><span>${c.proposal ? 'Awaiting customer confirmation' : 'Automation paused'}</span><button class="outline" data-do="propose">${c.proposal ? 'Change proposal' : 'Propose fix'}</button></div>` : ''}
    <div class="chatFoot">${human ? compose('Reply as operator') : `<span>${ic(isClosed ? 'LockKeyhole' : c.state === 'review' ? 'Headset' : 'Bot')}${isClosed ? 'Chat closed' : c.state === 'review' ? 'Needs review' : 'Agent active'}</span>`}
-   <a href="#chat/${c.id}" target="_blank" rel="noopener" title="Open customer chat">${human ? 'Customer view' : 'Customer chat'} ${ic('ExternalLink')}</a></div>`,
+   <a href="#chat/${c.id}" target="_blank" rel="noopener" title="Open customer chat">${human ? 'Customer view' : 'Customer chat'} ${ic('ExternalLink')}</a></div>
+   ${c.voice?.channel === 'browser' && ['planned', 'ringing', 'connected'].includes(c.voice.status) ? '<div class="voiceHint"><b>Voice demo</b> ' + (c.voice.status === 'planned' ? 'Open Customer chat. Stay silent for the 8s reminder and 16s call.' : c.voice.status === 'ringing' ? 'Ringing in Customer chat. Answer there.' : 'Connected in Customer chat.') + '</div>' : ''}`,
     )
     lastThread = key
   }
@@ -569,12 +579,111 @@ document.addEventListener('input', (e) => {
   if (!e.target.value.trim()) typingOffer = undefined
   else if (typingOffer === undefined) typingOffer = shownOffer
 })
+// The customer link receives the call independently of the operator's tab.
+// Speech begins only on answer. No microphone, recording or personal data.
+function playMenu(v) {
+  const audio = window.speechSynthesis
+  const notice = (s) => {
+    if ($('voiceNote')) $('voiceNote').textContent = s
+  }
+  if (!audio) return notice('Audio unavailable · use the keypad below')
+  audio.cancel()
+  const voices = audio.getVoices()
+  const match =
+    voices.find((x) => x.lang === v.locale) ||
+    voices.find((x) => x.lang.startsWith(v.locale.split('-')[0]))
+  const english = !match && voices.length > 0 && v.locale !== 'en-IN'
+  const speech = new SpeechSynthesisUtterance(
+    (english ? v.fallback : v.script).replace(/^Dellivery/, 'Delivery'),
+  )
+  speech.lang = english ? 'en-US' : v.locale
+  if (match) speech.voice = match
+  speech.rate = 0.94
+  speech.onerror = (e) => {
+    if (!['interrupted', 'canceled'].includes(e.error))
+      notice('Audio unavailable · use the keypad below')
+  }
+  notice(english ? 'English audio · local voice unavailable' : '')
+  audio.speak(speech)
+}
+function renderVoice(v) {
+  const box = $('voiceCall')
+  if (!v) {
+    if (box.open) {
+      box.close()
+      window.speechSynthesis?.cancel()
+    }
+    box.dataset.phase = ''
+    return
+  }
+  if (box.dataset.phase === v.status && box.open) return
+  box.dataset.phase = v.status
+  const live = v.status === 'connected'
+  const key = (k, label) =>
+    '<button data-call="' + k + '"><b>' + k + '</b>' + h(label) + '</button>'
+  set(
+    'voiceCall',
+    '<div class="voiceBody"><img width="58" height="58" alt="" src="/logo.svg">' +
+      '<h2 id="voiceTitle">Dellivery ' +
+      ic('BadgeCheck') +
+      '</h2>' +
+      (live
+        ? '<p>' +
+          h(v.script) +
+          '</p><small id="voiceNote" role="status"></small>' +
+          '<div class="keypad">' +
+          key('1', v.chat) +
+          key('2', v.team) +
+          key('9', v.stop) +
+          '</div>'
+        : '<p role="alert">' +
+          h(v.incoming) +
+          '</p><div class="voiceWaves" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>') +
+      '<div class="callActions"><button class="endCall" data-call="hangup">' +
+      h(live ? v.end : v.decline) +
+      '</button><button class="takeCall" data-call="' +
+      (live ? 'replay' : 'answer') +
+      '">' +
+      h(live ? v.replay : v.answer) +
+      '</button></div></div>',
+  )
+  if (!box.open) box.showModal()
+}
+async function voiceAction(k) {
+  if (busy || !lastChat?.voice) return
+  if (k === 'replay') return playMenu(lastChat.voice)
+  busy = true
+  version++
+  window.speechSynthesis?.cancel()
+  try {
+    const view = await api('chat/' + customer + '/voice', { key: k })
+    await phone(view)
+    if (k === 'answer' && view.voice) playMenu(view.voice)
+  } catch (err) {
+    await phone().catch(report)
+    if (err.message !== 'call_ended') report(err)
+  } finally {
+    busy = false
+  }
+}
+$('voiceCall').addEventListener('cancel', (e) => {
+  e.preventDefault()
+  voiceAction('hangup')
+})
+$('voiceCall').addEventListener('click', (e) => {
+  const key = e.target.closest('[data-call]')?.dataset.call
+  if (key) voiceAction(key)
+})
+window.addEventListener('pagehide', () => {
+  if (customer && $('voiceCall').open) window.speechSynthesis?.cancel()
+})
 async function phone(view) {
   const ticket = ++version
   const c = view || (await api('chat/' + customer))
   if (ticket !== version) return
   shownOffer = c.offerVersion
   lastChat = c
+  renderVoice(c.voice)
   const copy = chatCopy[c.lang] || chatCopy.en
   if (!$('thread')) {
     set(
@@ -919,6 +1028,7 @@ document.addEventListener('click', async (e) => {
                 normal: 'Standard delivery',
                 lost: 'Lose the first write response',
                 quiet: 'No reply · 15 second reminder',
+                voice: 'Voice call · 8s reminder, 16s call',
               },
               'normal',
               false,
@@ -928,6 +1038,12 @@ document.addEventListener('click', async (e) => {
         )
         {
           const controls = $('newDemo').elements
+          controls.namedItem('scenario').onchange = (event) => {
+            $('newDemo').querySelector('p').textContent =
+              event.target.value === 'voice'
+                ? 'Simulate prior voice consent. Open Customer chat and wait 16 seconds. A browser call will ring there. No phone number is used.'
+                : 'Open Customer chat to reply as the recipient. Demo changes stay in the simulator.'
+          }
           controls.namedItem('brand').onchange = () => {
             const restrict = controls.namedItem('brand').value === 'COD Demo'
             const language = controls.namedItem('lang')

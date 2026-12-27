@@ -1,6 +1,7 @@
 FROM node:24-alpine
 WORKDIR /app
-COPY --chown=node:node package.json schema.sql server.mjs ./
+COPY --chown=node:node package.json package-lock.json schema.sql server.mjs telephony.mjs ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY --chown=node:node src ./src
 COPY --chown=node:node public ./public
 RUN mkdir /data && chown node:node /data

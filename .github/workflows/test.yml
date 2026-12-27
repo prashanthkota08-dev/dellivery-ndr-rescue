@@ -10,6 +10,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - run: npm ci --ignore-scripts
       - run: node --check public/desk.js
       - run: npm test
       - name: Exercise both sides of the chat through HTTP
@@ -23,3 +24,4 @@ jobs:
           trap 'kill "$server_pid" || true' EXIT
           curl --retry 5 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:8787/api/health
           node scripts/check-live.mjs http://127.0.0.1:8787
+          node scripts/check-voice.mjs http://127.0.0.1:8787
