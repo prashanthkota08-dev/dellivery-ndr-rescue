@@ -2,6 +2,7 @@ import { policy, mask, risk, optOut, customerText } from './policy.mjs'
 import { say, intro } from './copy.mjs'
 import {
   language,
+  addressForCalendar,
   confirmed,
   accepts,
   negative,
@@ -217,6 +218,7 @@ export async function receive(c, text, io, now = Date.now()) {
   // Once accepted, the TMS has no amend/cancel endpoint. Freeze the write,
   // keep the original receipt and let dispatch investigate outside this NDR.
   if (c.resolved) {
+    if (accepts(t, c.outcome?.action)) return
     if (!c.incident && challengesReceipt(t, now)) {
       c.incident = { opened: now }
       c.state = 'review'
@@ -302,7 +304,14 @@ export async function receive(c, text, io, now = Date.now()) {
     event(c, 'Customer asked to pause', now)
     return reply(c, 'paused', now)
   }
-  const { date, slot, rejectDay, rejectSlot } = schedule(t, now)
+  if (c.offer && confirmed(t)) {
+    reset(c)
+    event(c, 'Confirmation referred to a different action · consent cleared', now)
+    return reply(c, 'redirect', now)
+  }
+  const calendarText =
+    who === 'address_update' || c.phase === 'address_update' ? addressForCalendar(t) : t
+  const { date, slot, rejectDay, rejectSlot } = schedule(calendarText, now)
   if (
     who === 'address_update' &&
     (date || slot) &&

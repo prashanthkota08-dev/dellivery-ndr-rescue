@@ -25,6 +25,20 @@ Relative dates use Monday 14 December 2026, 09:30 IST to avoid Sunday conflicts 
 
 The replay produced 820 outbound messages, 21 silence escalations and 183 provisional rescues (97 + 55 + 31). Illustrative cost is (820 × ₹0.35 + 21 × ₹8) / 183 = **₹2.49 per provisional rescue**. The assumptions are configurable via `MESSAGE_INR` and `REVIEW_INR`. Browser messaging incurs no provider fee in this demo. The estimate omits hosting, training and fulfilment costs. With the same spend of ₹455, at least 46 incremental deliveries are needed to remain under ₹10 per incremental delivery.
 
+## Date and consent checks
+
+Run `node scripts/eval.mjs <pilot-directory> --matrix`. The additional assertions passed on 27 December. Each variant uses the original wording with one controlled change. These checks measure consistency and do not add independent labels to the 300-sample dataset.
+
+| Controlled change | Verification | Passed |
+| --- | --- | ---: |
+| Start each scheduling case on each weekday | Correct slot and date using a separate IST calculation on eligible days | 582 |
+| Requested day falls on Sunday | No write, date rejected | 97 |
+| Remove the final confirmation | The requested action remains a proposal, with zero writes | 209 |
+| Decline in the customer’s language, then send the original confirmation | No stale action is accepted | 209 |
+| Send STOP, then the original confirmation and a second STOP | One opt-out operation and no booking or later reply | 209 |
+| Repeat the confirmation twice | One original action and no spurious dispute | 209 |
+| **Total** | **Derived variants** | **1,515** |
+
 ## Official sandbox verification
 
 On 27 December 2026 a disposable sandbox tenant accepted five operations through the two public evaluation hooks. [The smoke test](../scripts/smoke.mjs) reads shipment timelines independently with the same tenant key. Duplicate confirmations left one new event per shipment. For STOP it also checks silence on a later message. A previous tenant creation failure on 26 December returned HTTP 500. The service recovered the next day.
@@ -44,8 +58,8 @@ A separate Chrome Incognito walkthrough on 27 December confirmed a synthetic eve
 ## Reliability checks
 
 - `node scripts/pilot.mjs <pilot-directory>` passed two complete scans, 80 pages of 50 events, 2,000 unique conversations and zero duplicate greetings. It skips elapsed rate-limit waits. The separate limiter test checks expiry.
-- `npm test` passed 110 tests locally. The suite checks headers, payloads, consent, ambiguous dates, concurrent confirmation, a committed write whose response is lost, recovery, opt-out across shipments, serviceability, takeover, tenant separation and encrypted storage.
-- The cookie-free check in [scripts/check-live.mjs](../scripts/check-live.mjs) passed thirteen synthetic shipments on the [public contest release](https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site). It covers stale confirmations, repeated consent, rejected and corrected PINs, Hindi digits, Tamil replies, refusal, abuse, takeover, STOP, KPI reconciliation, 24-hour times, one reminder and handoff, a late reply, a disputed booking, terminal scans, sensitive codes and unavailable customers. The simulated lost response left one change after two attempts.
+- `npm test` passed 116 tests locally. The suite checks headers, payloads, consent, ambiguous dates, concurrent confirmation, a committed write whose response is lost, recovery, opt-out across shipments, serviceability, takeover, tenant separation and encrypted storage.
+- The cookie-free check in [scripts/check-live.mjs](../scripts/check-live.mjs) covers fifteen synthetic shipments on the [public contest release](https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site). It covers stale and conflicting confirmations, repeated consent, rejected and corrected PINs, door numbers with slashes, Hindi digits, Tamil replies, refusal, abuse, takeover, STOP, KPI reconciliation, 24-hour times, one reminder and handoff, a late reply, a disputed booking, terminal scans, sensitive codes and unavailable customers. The simulated lost response left one change after two attempts.
 - The [separate HTTP contract test](../tests/http.test.mjs) runs two real loopback servers. It injects HTTP 500 and 429 on feed reads, checks a rejected and accepted PIN, fires two confirmations concurrently and closes the first booking connection after the independent SQLite ledger commits. Read-back found five changes for five shipments, one per endpoint, with both booking attempts using the same request key. Only this test redirects the transport. It uses a synthetic implementation of the documented API and provides no evidence of the external service's availability.
 - Node and Python reached the public JSON routes without cookies. A PowerShell GET to the site received a Cloudflare browser challenge while the JSON POST returned the expected input error. Automated access may depend on the client and network.
 - The first deployed receipt view returned HTTP 500 even though chat had succeeded. Replacing a database wildcard search with indexed point reads fixed it. A browser check of the Hindi flow showed one customer confirmation and two attempts sharing the same reference in Shipment details. These receipts belong to the simulator.

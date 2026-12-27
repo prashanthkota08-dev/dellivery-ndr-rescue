@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { receive, start, tick } from '../src/agent.mjs'
-import { ist } from '../src/nlu.mjs'
+import assert from 'node:assert/strict'
 
 const root = process.argv[2] || process.env.PILOT_DIR || '.'
 const load = (file) =>
@@ -18,7 +18,7 @@ const results = {},
 let outbound = 0,
   rescued = 0,
   escalated = 0
-for (const row of data) {
+async function replay(row, clock, turns) {
   const e =
     shipments.find((x) => x.address.city === row.city && x.reason_code === row.reason_code) ||
     shipments[0]
@@ -31,7 +31,7 @@ for (const row of data) {
       address: { city: row.city },
     },
     row.conversation_id,
-    monday,
+    clock,
   )
   const writes = []
   const io = {
@@ -39,9 +39,19 @@ for (const row of data) {
     service: async (pin) => /^[1-9]\d{5}$/.test(pin),
     write: async (c, action, payload) => writes.push({ action, payload }),
   }
-  for (const [i, t] of row.customer_turns.entries())
-    await receive(c, t, io, monday + 1000 * (i + 1))
-  for (const h of [1, 2, 3]) tick(c, monday + 3600000 * h)
+  for (const [i, t] of turns.entries()) await receive(c, t, io, clock + 1000 * (i + 1))
+  for (const h of [1, 2, 3]) tick(c, clock + 3600000 * h)
+  return { c, writes }
+}
+
+// Compute the expected date independently of the application's day parser.
+function expectedDate(clock, offset) {
+  const d = new Date(clock + (5 * 60 + 30) * 60000 + offset * 86400000)
+  return d.getUTCDay() === 0 ? null : d.toISOString().slice(0, 10)
+}
+
+for (const row of data) {
+  const { c, writes } = await replay(row, monday, row.customer_turns)
   // Gold is read only after the run. Include field-level, no-write and timer checks.
   const g = row.gold,
     actual = writes[0]?.action || c.intent
@@ -58,7 +68,7 @@ for (const row of data) {
       body.city === row.city &&
       (!g.must_reject_pincode || c.history.some((e) => e.label === 'PIN rejected'))
   if (g.action === 'reattempt')
-    ok &&= body.slot === g.slot && body.date === ist(monday, g.day_offset)
+    ok &&= body.slot === g.slot && body.date === expectedDate(monday, g.day_offset)
   if (g.action === 'no_reply') ok &&= c.state === 'review' && c.messages.length === 2
   if (g.action === 'close_politely') ok &&= c.state === 'closed'
   if (g.action === 'opt_out') ok &&= c.stopped
@@ -93,4 +103,62 @@ console.log({
 if (fail.length) {
   console.table(fail.slice(0, 25))
   process.exitCode = 1
+}
+
+// Keep derived checks separate from the original sample score. These are
+// variants of known cases, not fresh conversations or independent labels.
+if (process.argv.includes('--matrix')) {
+  const summary = {
+    allowedBookings: 0,
+    blockedSundays: 0,
+    missingConsent: 0,
+    declined: 0,
+    stopped: 0,
+    repeated: 0,
+  }
+  const no = { en: 'No', hinglish: 'Nahi', hi: 'नहीं', ta: 'இல்லை' }
+  for (const row of data) {
+    const g = row.gold
+    const turns = row.customer_turns
+    if (!['reattempt', 'address_update', 'prepaid', 'rto'].includes(g.action)) continue
+    if (g.action === 'reattempt') {
+      for (let i = 0; i < 7; i++) {
+        const clock = monday + i * 86400000
+        const day = expectedDate(clock, g.day_offset)
+        const { c, writes } = await replay(row, clock, turns)
+        if (day === null) {
+          assert.equal(writes.length, 0)
+          assert.ok(c.history.some((x) => x.label === 'Date outside delivery window'))
+          summary.blockedSundays++
+        } else {
+          assert.equal(writes.length, 1)
+          assert.equal(writes[0].action, 'reattempt')
+          assert.equal(writes[0].payload.date, day)
+          assert.equal(writes[0].payload.slot, g.slot)
+          summary.allowedBookings++
+        }
+      }
+    }
+    const prefix = turns.slice(0, -1)
+    const consent = turns.at(-1)
+    const pending = await replay(row, monday, prefix)
+    assert.equal(pending.c.offer?.action, g.action)
+    assert.equal(pending.writes.length, 0)
+    summary.missingConsent++
+    const declined = await replay(row, monday, [...prefix, no[row.language], consent])
+    assert.equal(declined.writes.length, 0)
+    summary.declined++
+    const stopped = await replay(row, monday, [...prefix, 'STOP', consent, 'STOP'])
+    assert.equal(stopped.c.stopped, true)
+    assert.equal(stopped.writes.length, 1)
+    assert.equal(stopped.writes[0].action, 'opt_out')
+    assert.equal(stopped.c.messages.at(-1).role, 'agent')
+    summary.stopped++
+    const repeated = await replay(row, monday, [...turns, consent, consent])
+    assert.equal(repeated.writes.length, 1)
+    assert.equal(repeated.writes[0].action, g.action)
+    assert.ok(!repeated.c.incident)
+    summary.repeated++
+  }
+  console.log('Derived checks (excluded from pilot accuracy)', summary)
 }

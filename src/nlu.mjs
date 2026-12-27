@@ -112,12 +112,19 @@ export const negative = (s) =>
 // Confirmation that names an action must match the open proposal. For example,
 // “yes, send a link” cannot authorise the return in the previous question.
 export function accepts(s, action) {
+  // Check action-specific words before the broad affirmative grammar.
+  if (/\b(?:book|reschedule)\b/i.test(s)) return action === 'reattempt' && confirmed(s)
+  if (/\bsend it\b(?! back)/i.test(s)) return action === 'prepaid' && confirmed(s)
   if (confirmed(s)) return true
   const clean = s
     .toLowerCase()
     .replace(/[.!।]+$/u, '')
     .replace(/[, ]+/g, ' ')
     .trim()
+  if (action === 'address_update')
+    return /^(?:yes (?:that is |that's |this is )?(?:the |my )?(?:(?:correct|right|new) address|address is (?:correct|right))|yes (?:please )?(?:update|use|save) (?:this|the|my) address|haan (?:address|pata) sahi hai|(?:हाँ|हां|जी) पता सही है|ஆம் முகவரி சரி)$/.test(
+      clean,
+    )
   if (action === 'prepaid')
     return /^(?:(?:yes|ok|sure) (?:please )?send (?:me )?(?:the )?(?:payment )?link|(?:haan|ji|han) link bhej (?:do|dena)|(?:हाँ|हां|जी) (?:लिंक )?भेज (?:दो|दीजिए)|(?:சரி|ஆம்) இணைப்பை அனுப்புங்கள்)$/.test(
       clean,
@@ -130,7 +137,7 @@ export function accepts(s, action) {
 }
 export function intent(t) {
   if (
-    /idiot|stupid|hell\b|useless|shut up|fuck|asshole|bastard|bullshit|moron|bitch|haram|chuti|bakwa|bekaar|pagal|badtameez|बेकार|पागल|बकवास|साला|बेवकूफ|பயனற்ற|முட்டாள்/i.test(
+    /\b(?:idiot|stupid|hell\b|useless|shut up|fuck|asshole|bastard|bullshit|moron|bitch|haram|chuti|bakwa|bekaar|pagal|badtameez)|बेकार|पागल|बकवास|साला|बेवकूफ|பயனற்ற|முட்டாள்/i.test(
       t,
     )
   )
@@ -207,6 +214,22 @@ export function intent(t) {
   return nearest(t)
 }
 export { ist, validDay, schedule } from './schedule.mjs'
+
+// In a postal address "12/3 MG Road" and "B-12-7, Park Street" are house
+// identifiers. Only remove the leading number for the calendar pass. A second
+// date or delivery window must still trigger a review of the compound request.
+export function addressForCalendar(t) {
+  if (
+    !/(?:\b(?:road|rd|street|st|lane|colony|nagar|block|apts|apartments|sector|marg|market|cross|layout|avenue|main)\b|रोड|गली|सड़क|सड़क|தெரு|சாலை)/i.test(
+      t,
+    )
+  )
+    return t
+  return t.replace(
+    /^\s*(?:(?:flat|door|house|plot|shop|unit|h\.?\s*no\.?|मकान|வீடு)\s*(?:(?:no\.?|number|नंबर|எண்)\s*)?)?(?:[a-z]-)?\d{1,3}[/-]\d{1,3}[a-z]?(?=[,.\s])/i,
+    ' ',
+  )
+}
 const trim = (s) => s.replace(/^[\s,.:;#-]+|[\s,.:;।-]+$/gu, '')
 export function parseAddress(text, prior = {}) {
   const a = { ...prior }

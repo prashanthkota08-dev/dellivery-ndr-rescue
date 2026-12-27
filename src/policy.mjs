@@ -22,6 +22,9 @@ export function optOut(raw) {
     .replace(/\s+/g, ' ')
     .trim()
   return (
+    /(?:^|[,;.!।]\s*|\b(?:please|pls|kindly)\s+)(?:stop|unsubscribe|opt[ -]?out)[\s.!।,]*$/i.test(
+      s,
+    ) ||
     /^(?:(?:please|kindly|pls|plz)[ ,]+)?(?:stop\b(?! wasting)|unsubscribe\b|opt[ -]?out\b|no more messages)/i.test(
       s,
     ) ||

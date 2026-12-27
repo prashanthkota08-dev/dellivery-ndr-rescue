@@ -115,11 +115,14 @@ flowchart LR
 npm test
 node scripts/pilot.mjs /path/to/unpacked-pilot
 node scripts/eval.mjs /path/to/unpacked-pilot
+node scripts/eval.mjs /path/to/unpacked-pilot --matrix
 node scripts/check-live.mjs http://127.0.0.1:8787
 node scripts/smoke.mjs http://127.0.0.1:8787
 ```
 
-The last two commands need eval enabled. The acceptance test creates a fresh anonymous demo queue and tests thirteen synthetic shipments. Allow time for the 30-second no-reply scenario and network latency. CI runs the suite on localhost. For a cookie-free check of the hosted release, run `node scripts/check-live.mjs https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site`.
+The last two commands need eval enabled. The acceptance test creates a fresh anonymous demo queue and tests fifteen synthetic shipments. Allow time for the 30-second no-reply scenario and network latency. CI runs the suite on localhost. For a cookie-free check of the hosted release, run `node scripts/check-live.mjs https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site`.
+
+The offline `--matrix` option repeats the 97 scheduling conversations on each day of a week. It also checks all 209 actionable examples with missing, declined, revoked and repeated consent. These 1,515 variants are reported separately from the sample score.
 
 The [HTTP integration test](tests/http.test.mjs) exercises both eval hooks and all five TMS operations against a local HTTP server with a separate database. It drops a socket after commit. The live application always contacts the official sandbox for eval traffic.
 

@@ -1,12 +1,85 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createApp } from '../src/app.mjs'
-import { start, receive, operator, tick } from '../src/agent.mjs'
+import { start, receive, operator, tick, deskProposal } from '../src/agent.mjs'
 import { demoEvent, simulator } from '../src/demo.mjs'
 import { localStore } from '../src/local.mjs'
 import { TMS } from '../src/tms.mjs'
 
 const monday = Date.parse('2026-12-14T03:30:00Z')
+test('Consent that names an incompatible action cannot confirm a return, a link or an address', async () => {
+  for (const first of [
+    'I never ordered it',
+    'pay online',
+    'Flat 4, Lake Road, near Library, 110016',
+  ]) {
+    for (const text of ['yes, reschedule it', 'yes book it', 'book it', 'yes send it']) {
+      if (first === 'pay online' && text === 'yes send it') continue
+      const { writes } = await play([first, text, 'yes'])
+      assert.equal(writes.length, 0)
+    }
+  }
+  const result = await play(['tomorrow evening', 'yes, reschedule it'])
+  assert.equal(result.writes[0]?.action, 'reattempt')
+  const link = await play(['pay online', 'yes send it'], 2)
+  assert.equal(link.writes[0]?.action, 'prepaid')
+})
+test('Human proposal rejects consent naming another action', async () => {
+  const c = start(demoEvent(4, monday), 'consent', monday)
+  operator(c, 'takeover', '', monday)
+  await deskProposal(c, { action: 'rto' }, simulator, monday)
+  await receive(c, 'yes book it', simulator, monday)
+  assert.equal(c.offer, undefined)
+  assert.equal(c.outcome, null)
+})
+test('A duplicate action-specific confirmation remains a single successful return', async () => {
+  const { c, writes } = await play(['send it back', 'yes return it', 'yes return it'], 4)
+  assert.equal(c.state, 'returned')
+  assert.equal(writes.length, 1)
+  assert.equal(c.incident, undefined)
+})
+test('An opt-out at the end of an order complaint overrides a return', async () => {
+  for (const request of [
+    'I never ordered this, please stop',
+    'Wrong person. STOP!',
+    'मेरा नहीं है। STOP',
+  ]) {
+    const { writes, c } = await play([request, 'yes'], 4)
+    assert.equal(c.stopped, true)
+    assert.deepEqual(writes, [{ action: 'opt_out' }])
+  }
+})
+test('Indian door numbers and ordinary landmarks survive date and abuse detection', async () => {
+  for (const [street, landmark] of [
+    ['12/3 MG Road', 'Shell petrol pump'],
+    ['Door 12, Dharam Road', 'Bank'],
+    ['B-12-7, Park Street', 'School'],
+    ['Flat 12/4, 2nd Main Road', 'Shell'],
+  ]) {
+    for (const confirmation of [
+      'yes that is the correct address',
+      'हाँ पता सही है',
+      'ஆம் முகவரி சரி',
+      'haan address sahi hai',
+    ]) {
+      const { writes } = await play(
+        [street + ', near ' + landmark + ', PIN 110016', confirmation],
+        1,
+      )
+      assert.equal(writes.length, 1, street)
+      assert.equal(writes[0].line1, street)
+      assert.equal(writes[0].landmark, landmark)
+    }
+  }
+})
+test('A door number cannot hide a second date or slot in a compound change', async () => {
+  for (const request of [
+    '12/3 MG Road near Bank, 110016 tomorrow morning',
+    'Door 5/2, Park Street near School PIN 110016, deliver 16/12',
+  ]) {
+    assert.equal((await play([request, 'yes'], 1)).writes.length, 0)
+  }
+})
 test('A negative acceptance flag cannot be reported as a successful booking', async () => {
   const client = new TMS('test', { permit: async () => {} }, async () =>
     Response.json({ accepted: false }),

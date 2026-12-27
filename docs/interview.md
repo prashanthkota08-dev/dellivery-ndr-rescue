@@ -37,6 +37,8 @@ A payment negation such as “I don’t want to pay online” matched the broad 
 
 **Could a single write still be the wrong write?**
 
+Try “send it back” followed by “yes, reschedule it”. The older confirmation grammar accepted the word “yes” and the phrase “reschedule it” for any proposal. The current guard checks whether the named action matches the outstanding offer. It clears conflicting consent. The desk and agent use the same check. Show `accepts` and the first consent tests in [recovery tests](../tests/recovery.test.mjs).
+
 Yes. Imagine a customer reading a morning delivery proposal on a phone. An operator replaces the proposal with a return while the customer types “yes”. The web client keeps the version the customer saw. The server compares it under the case lock and rejects stale consent. The eval contract carries only text and assumes ordered turns. The request key solves a different problem once the customer has consented. It prevents a duplicate effect if a successful write loses its response. Demonstrate both cases with `node --test tests/journey.test.mjs`.
 
 **How do you prevent outreach after STOP?**
