@@ -22,7 +22,12 @@ export function optOut(raw) {
     .replace(/\s+/g, ' ')
     .trim()
   return (
-    /^(?:please )?(?:stop\b(?! wasting)|unsubscribe\b|opt[ -]?out\b|no more messages)/i.test(s) ||
+    /^(?:(?:please|kindly|pls|plz)[ ,]+)?(?:stop\b(?! wasting)|unsubscribe\b|opt[ -]?out\b|no more messages)/i.test(
+      s,
+    ) ||
+    /(?:msg|sms|whatsapp|message)s?\s+(?:nahi|nhi|nai)\s+(?:chahi|kar|bhej)|(?:मैसेज|संदेश|मेसेज)\s+(?:न |नहीं |नहीं चाहिए)|(?:மெசேஜ்|செய்தி|குறுஞ்செய்தி)\s*(?:வேண்டாம்|அனுப்பாதீ|அனுப்ப வேண்டாம்)|\b(?:please|kindly|pls)\s+(?:unsubscribe|opt me out)\b/i.test(
+      s,
+    ) ||
     /\b(?:do not|don't|dont|never) (?:contact|text|message|send (?:me )?(?:any |more )*(?:messages?|texts?))\b|\bstop (?:messaging|texting|sending|contacting|messages?)\b/i.test(
       s,
     ) ||
@@ -48,6 +53,12 @@ export function customerText(text) {
 }
 export function mask(s) {
   return digits(s)
-    .replace(/(?:\+?91[ -]?)?(?:\d[ -]?){10,12}(?!\d)/g, '[phone]')
+    .replace(secretRequest, '[private code]')
+    .replace(/(?:\+?91[ .()-]?)?(?:\d[ .()-]{0,3}){9,11}\d(?!\d)/g, '[phone]')
     .replace(/[\w.+-]+@[\w.-]+/g, '[contact]')
 }
+
+// A payment PIN or OTP is never a postal field. Discard the entire turn,
+// including any digits before the label, before it enters chat history.
+const secretRequest =
+  /^[\s\S]*(?:\b(?:otp|otps|cvv|password|passcode|one[- ]time (?:password|code)|(?:upi|atm|card|bank|payment)[ -]?(?:pin|code))\b|ओटीपी|ओ टी पी|यूपीआई पिन|ஓடிபி|ஒருமுறை கடவுச்சொல்)[\s\S]*$/i

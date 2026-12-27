@@ -1,0 +1,207 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createApp } from '../src/app.mjs'
+import { start, receive, operator, tick } from '../src/agent.mjs'
+import { demoEvent, simulator } from '../src/demo.mjs'
+import { localStore } from '../src/local.mjs'
+import { TMS } from '../src/tms.mjs'
+
+const monday = Date.parse('2026-12-14T03:30:00Z')
+test('A negative acceptance flag cannot be reported as a successful booking', async () => {
+  const client = new TMS('test', { permit: async () => {} }, async () =>
+    Response.json({ accepted: false }),
+  )
+  const c = start(demoEvent(0, monday), 'test', monday)
+  const io = { ...simulator, write: client.write.bind(client) }
+  await receive(c, 'tomorrow morning', io, monday)
+  await receive(c, 'yes', io, monday)
+  assert.equal(c.state, 'review')
+  assert.equal(c.outcome, null)
+  assert.equal(c.trace[0].status, 'Update rejected')
+})
+test('Sensitive payment codes are discarded before persistence or PIN validation', async () => {
+  for (const phrase of [
+    '110016 is my OTP',
+    'my UPI PIN is 110016',
+    'ओटीपी ११००१६',
+    'ஓடிபி 110016',
+  ]) {
+    const { c, writes } = await play(['Flat 8 West Road near Bank', phrase, 'yes'], 1)
+    assert.equal(writes.length, 0)
+    assert.doesNotMatch(JSON.stringify(c), /110016|११००१६/)
+    assert.equal(c.validated, undefined)
+  }
+})
+async function play(turns, reason = 0) {
+  const c = start(demoEvent(reason, monday), 'sample', monday)
+  const writes = []
+  for (const [i, text] of turns.entries()) {
+    await receive(
+      c,
+      text,
+      {
+        ...simulator,
+        write: async (_, action, payload) => writes.push({ action, ...payload }),
+      },
+      monday + 1000 * (i + 1),
+    )
+  }
+  return { c, writes }
+}
+for (const [name, turns, want, reason] of [
+  ['Tamil transliteration', ['naalaikku saayankaalam vaanga', 'seri'], 'evening'],
+  ['Tamil two days', ['நாளை மறுநாள் காலை வரவும்', 'சரி, உறுதி'], 'later'],
+  ['Hinglish short forms', ['kl sham ko aa jana', 'haan kar dena'], 'evening'],
+  ['Hindi confirmation', ['कल शाम आना', 'हाँ पक्का कर दो'], 'evening'],
+  ['English short weekday', ['Tue evening works', 'yes, that works for me'], 'evening'],
+  ['Hinglish two days', ['do din baad subah aana', 'ji haan'], 'later'],
+  ['English 2 days', ['in two days in the morning', 'yes'], 'later'],
+  ['English short time', ['tmrw eve', 'ok book it'], 'evening'],
+  ['Tamil refusal', ['நான் ஆர்டர் பண்ணல, திருப்பி அனுப்புங்க', 'ஆம் அனுப்புங்கள்'], 'rto', 4],
+  [
+    'Hinglish payment',
+    ['mere paas cash nhi hai, online link bhej do', 'haan link bhej do'],
+    'prepaid',
+    2,
+  ],
+  ['Hindi payment', ['लिंक भेज दें', 'जी भेज दीजिए'], 'prepaid', 2],
+  ['Reject payment condition', ['send a link', 'yes if there is no fee', 'yes'], 'none', 2],
+  ['Do not return in English', ['I do not want to return it', 'yes'], 'none', 4],
+  [
+    'Refusing a time in English',
+    ['morning tomorrow', 'tomorrow morning is no good', 'yes'],
+    'none',
+  ],
+  ['Unavailable Hindi', ['कल शाम घर पर नहीं रहूँगा', 'हाँ'], 'none'],
+  ['Unavailable Hinglish', ['kal shaam ko ghar pe nahi hu', 'yes'], 'none'],
+  ['Hinglish past absence', ['aaj ghar par nhi thi, kal shaam aa jao', 'haan'], 'evening'],
+  ['Hindi past absence', ['आज घर पर नहीं था, कल शाम आना', 'हाँ'], 'evening'],
+  ['Unavailable Tamil', ['நாளை காலை வீட்டில் இருக்க மாட்டேன்', 'ஆம்'], 'none'],
+  [
+    'Negated date with an alternative',
+    ['I am not available today, try tomorrow evening', 'yes'],
+    'evening',
+  ],
+  ['No online while rescheduling', ['UPI mat bhejna kal shaam aao', 'haan'], 'evening', 2],
+  [
+    'Consent with condition on a return',
+    ['return this', 'ok only if I get money', 'yes'],
+    'none',
+    4,
+  ],
+  ['Opt-out with polite preface', ['kindly stop contacting me', 'yes'], 'opt_out'],
+  ['Hinglish unwanted messages', ['mujhe aur msg nahi chahiye', 'yes'], 'opt_out'],
+  ['Hindi unwanted messages', ['मुझे दोबारा मैसेज न करें', 'हाँ'], 'opt_out'],
+  ['Tamil unwanted messages', ['இனி மெசேஜ் அனுப்பாதீர்கள்', 'ஆம்'], 'opt_out'],
+  [
+    'OTP never used as a PIN',
+    ['Flat 8, West Road near Bank', 'my OTP is 110016', 'yes'],
+    'none',
+    1,
+  ],
+  [
+    'UPI PIN never used as a postal code',
+    ['Flat 8 West Road near Bank', 'UPI PIN 110016', 'yes'],
+    'none',
+    1,
+  ],
+  [
+    'Pincode denied without label',
+    ['Flat 8 West Road near Bank PIN 110016', 'no, not 110016', 'yes'],
+    'none',
+    1,
+  ],
+  [
+    'Ambiguous date and address',
+    ['Flat 8 West Road near Bank PIN 110016, tomorrow evening', 'yes'],
+    'none',
+    1,
+  ],
+])
+  test('Natural requests · ' + name, async () => {
+    const { writes } = await play(turns, reason)
+    assert.equal(writes.length, want === 'none' ? 0 : 1)
+    if (want === 'evening' || want === 'later') {
+      assert.equal(writes[0].action, 'reattempt')
+      assert.equal(writes[0].date, want === 'later' ? '2026-12-16' : '2026-12-15')
+      assert.equal(writes[0].slot, want === 'later' ? 'morning' : 'evening')
+    } else if (want !== 'none') assert.equal(writes[0].action, want)
+  })
+
+test('One late acknowledgment keeps ownership at the desk', async () => {
+  const c = start(demoEvent(0, monday), 'late', monday)
+  tick(c, monday + 9000, 3000)
+  for (const turn of ['कल शाम', 'हाँ']) await receive(c, turn, simulator, monday + 10000)
+  assert.equal(c.state, 'review')
+  assert.equal(c.outcome, null)
+  assert.equal(c.messages.filter((m) => m.role === 'agent').length, 3)
+  assert.match(c.messages.at(-2).text, /टीम/)
+})
+
+test('A disputed booking is excluded from rescue figures and cannot be booked twice', async (t) => {
+  const db = localStore(':memory:', crypto.randomUUID())
+  t.after(() => db.close())
+  const app = createApp(db, { ENABLE_EVAL: '1' })
+  const headers = { 'x-desk-id': crypto.randomUUID(), 'content-type': 'application/json' }
+  async function api(path, body, expected = 200) {
+    const response = await app.fetch(
+      new Request('https://test/api/' + path, {
+        method: body ? 'POST' : 'GET',
+        headers,
+        body: body && JSON.stringify(body),
+      }),
+    )
+    assert.equal(response.status, expected)
+    return response.json()
+  }
+  const { id } = await api('ops/demo', { reason: 0, scenario: 'lost' })
+  const ops = (command, fields, status) =>
+    api('ops/' + id, command && { command, ...fields }, status)
+  const chat = async (text) => {
+    const view = await api('chat/' + id)
+    return text ? api('chat/' + id, { text, offerVersion: view.offerVersion }) : view
+  }
+  await chat((await chat()).choices[0].text)
+  await chat('yes')
+  const first = await ops()
+  assert.deepEqual((await chat('yes')).messages, [])
+  await chat('Thanks!')
+  assert.equal((await ops()).state, 'rescued')
+  await chat('No, you booked the wrong time. I need evening.')
+  const dispute = await ops()
+  assert.equal(dispute.state, 'review')
+  assert.deepEqual(dispute.outcome, first.outcome)
+  assert.equal(dispute.receipt.effects, 1)
+  const row = (await api('ops')).rows.find((r) => r.id === id)
+  assert.equal(row.incident, true)
+  assert.equal(row.resolved, undefined)
+  assert.equal(row.action, undefined)
+  await ops('takeover')
+  await ops('propose', { action: 'rto' }, 409)
+  await ops('resume', {}, 409)
+  await ops('reply', { text: 'I am checking the original slot with dispatch.' })
+  await chat('yes')
+  await ops('refer')
+  const sent = await ops()
+  assert.equal(sent.state, 'referred')
+  assert.equal(sent.receipt.effects, 1)
+  assert.equal(sent.trace.length, 2)
+  await chat('STOP')
+  assert.deepEqual((await chat('please change it again')).messages, [])
+  assert.equal((await ops()).state, 'opted_out')
+})
+
+test('A disputed booking is acknowledged once in the customer’s language', async () => {
+  for (const [message, script] of [
+    ['समय गलत है', /टीम/],
+    ['நேரம் தவறு', /குழு/],
+    ['galat time book hua hai', /team/i],
+  ]) {
+    const { c, writes } = await play(['tomorrow morning', 'yes', message, message])
+    assert.equal(writes.length, 1)
+    assert.equal(c.state, 'review')
+    assert.match(c.messages.at(-2).text, script)
+    operator(c, 'takeover', '', monday + 6000)
+    assert.throws(() => operator(c, 'resume'), { status: 409 })
+  }
+})

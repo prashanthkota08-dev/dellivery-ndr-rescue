@@ -68,6 +68,7 @@ export async function seed(store, scope) {
   await store.locked(scope, async () => {
     if (await store.get('seed:' + scope)) return
     const base = Date.now()
+    const cases = []
     for (let i = 0; i < 20; i++) {
       const end = base - (i * 2 + 1) * 60000
       const begin = end - ((i % 7) + 1) * 360000
@@ -98,8 +99,9 @@ export async function seed(store, scope) {
         for (const [n, t] of turns.entries())
           await receive(c, t, simulator, n ? end : begin + 60000)
       }
-      await store.save(c, true)
+      cases.push(c)
     }
+    await store.seedCases(cases)
     await store.put('seed:' + scope, 1)
   })
 }

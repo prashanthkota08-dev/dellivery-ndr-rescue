@@ -24,6 +24,7 @@ const statuses = {
   active: 'In progress',
   waiting: 'Awaiting reply',
   review: 'Needs review',
+  referred: 'Referred to dispatch',
   human: 'With operator',
   rescued: 'Rescued',
   returned: 'Returned',
@@ -32,7 +33,7 @@ const statuses = {
 }
 const actions = {
   reattempt: 'Re-attempt scheduled',
-  prepaid: 'Switched to prepaid',
+  prepaid: 'Payment link sent',
   address_update: 'Address updated',
   rto: 'Return confirmed',
 }
@@ -120,7 +121,20 @@ async function api(path, data) {
   if (!response.ok) throw Error(json.error || 'connection_failed')
   return json
 }
-const closed = (c) => ['rescued', 'returned', 'closed', 'opted_out'].includes(c.state)
+const closed = (c) => ['rescued', 'returned', 'closed', 'opted_out', 'referred'].includes(c.state)
+const priority = (x) => (x.incident ? 0 : x.pending ? 1 : x.lateReply ? 2 : 3)
+const queueLabel = (x) =>
+  x.incident
+    ? 'Disputed update'
+    : x.pending
+      ? 'Receipt pending'
+      : x.state === 'review' && x.lateReply
+        ? 'Late reply'
+        : x.scan
+          ? x.scan.result === 'delivered'
+            ? 'Delivered'
+            : 'Returned to origin'
+          : ''
 function stats(items) {
   const times = items
     .filter((x) => x.resolved)
@@ -128,8 +142,11 @@ function stats(items) {
     .sort((a, b) => a - b)
   const n = times.length,
     contacts = items.filter((x) => x.contacted).length,
-    count = items.filter((x) =>
-      ['reattempt', 'address_update', 'prepaid'].includes(x.action),
+    count = items.filter(
+      (x) =>
+        !x.incident &&
+        x.scan?.result !== 'rto' &&
+        ['reattempt', 'address_update', 'prepaid'].includes(x.action),
     ).length
   return {
     contacts,
@@ -195,7 +212,9 @@ function renderList(selectFirst = false) {
   const group = {
     all: matches,
     active: matches.filter((x) => !closed(x) && x.state !== 'review'),
-    review: matches.filter((x) => x.state === 'review'),
+    review: matches
+      .filter((x) => x.state === 'review')
+      .sort((a, b) => priority(a) - priority(b) || a.updated - b.updated),
     done: matches.filter(closed),
   }
   const filtered = group[filter]
@@ -219,8 +238,8 @@ function renderList(selectFirst = false) {
         x,
       ) => `<button class="row ${selected === x.id ? 'selected' : ''}" data-id="${x.id}">${avatar(x.name)}
  <span class="rowBody"><span><strong>${h(x.name)}</strong><small>${rel(x.updated)}</small></span>
- <span class="reason">${label(x.reason, reasons)}</span>
- <span class="rowBottom">${badge(x.state)}<span>${h(x.brand)}</span></span></span></button>`,
+ <span class="reason ${x.incident ? 'flag' : ''}">${queueLabel(x) || label(x.reason, reasons)}</span>
+ <span class="rowBottom">${badge(x.scan?.result === 'rto' && x.state === 'rescued' ? 'returned' : x.state)}<span>${h(x.brand)}</span></span></span></button>`,
     )
     .join('')
   const key = markup
@@ -278,21 +297,33 @@ function details(c) {
   return `<div class="detailSection"><h3>${ic('Package')} Shipment details <button class="smallOnly" data-do="hideDetails" aria-label="Close details">${ic('X')}</button></h3>
  <div class="awb">${h(c.awb)}<button title="Copy AWB" aria-label="Copy AWB" data-do="copy">${ic('Copy')}</button></div>
  ${line('Brand', h(c.brand))}${line('City', h(c.city))}${line('COD amount', price(c.amount))}${line('Attempt', h(c.attempt))}${line('Reason', label(c.reason, reasons))}
- ${c.outcome ? `<div class="outcome">${ic('CircleCheckBig')}${label(c.outcome.action, actions)}</div>` : ''}
+ ${c.incident ? `<div class="scenario alert"><b>Disputed update</b>${c.incident.referred ? 'Dispatch handoff recorded.' : 'Verify the original receipt with dispatch. A second update is blocked.'}</div>` : ''}
+ ${c.outcome ? `<div class="outcome">${ic('CircleCheckBig')}${c.incident || c.scan ? 'Original · ' : ''}${label(c.outcome.action, actions)}</div>` : ''}
+ ${c.outcome?.action === 'reattempt' ? line('Booked slot', h(c.outcome.payload.date) + ' · ' + h(c.outcome.payload.slot)) : ''}
+ ${c.outcome?.action === 'prepaid' ? line('Payment', c.mode === 'PREPAID' ? 'Prepaid mode verified' : 'Pending') : ''}
+ ${
+   c.scan
+     ? `<div class="scenario"><b>${c.scan.source === 'demo' ? 'Simulated final scan' : 'TMS final status'}</b>${c.scan.result === 'delivered' ? 'Delivered' : 'Returned to origin'} · ${date(c.scan.at)}</div>`
+     : demo && c.outcome && !c.incident && !c.stopped
+       ? '<button class="outline scan" data-do="scan">Simulate final scan</button>'
+       : ''
+ }
  ${writeInfo(c)}</div><div class="detailSection timeline"><h3>${ic('History')} Timeline</h3><ol>${timeline(c)}</ol></div>`
 }
 function renderThread(c) {
   const human = c.state === 'human',
     isClosed = closed(c)
-  const key = [c.id, c.state, c.lang, c.unverified, c.proposal].join(':')
+  const key = [c.id, c.state, c.lang, c.unverified, c.proposal, c.scan?.result, !!c.incident].join(
+    ':',
+  )
   if (lastThread !== key) {
     set(
       'chat',
       `<div class="chatHead"><button data-do="back" class="mobileOnly" aria-label="Back to inbox">${ic('ArrowLeft')}</button>${avatar(c.name)}<div class="who"><strong>${h(c.name)}</strong><div>${ic('Languages')} ${label(c.lang, languages)} <span>·</span> ${h(c.city)}</div></div>
-   ${!isClosed && !c.unverified ? `<button class="outline take" data-do="${human ? 'resume' : 'takeover'}">${ic(human ? 'Bot' : 'Hand')}${human ? 'Resume agent' : 'Take over'}</button>` : badge(c.state)}
+   ${human && c.incident ? '<button class="outline take" data-do="refer">Log handoff</button>' : !isClosed && !c.unverified ? `<button class="outline take" data-do="${human ? 'resume' : 'takeover'}">${ic(human ? 'Bot' : 'Hand')}${human ? 'Resume agent' : 'Take over'}</button>` : badge(c.scan?.result === 'rto' && c.state === 'rescued' ? 'returned' : c.state)}
    <button class="smallOnly" data-do="details" aria-label="Shipment details">${ic('PanelRight')}</button>
    </div><div class="thread" id="thread"></div>
-   ${human ? `<div class="proposeBar"><span>${c.proposal ? 'Awaiting customer confirmation' : 'Automation paused'}</span><button class="outline" data-do="propose">${c.proposal ? 'Change proposal' : 'Propose fix'}</button></div>` : ''}
+   ${c.incident && !isClosed ? '<div class="proposeBar alert">Disputed update · Check with dispatch before changing the booking.</div>' : human ? `<div class="proposeBar"><span>${c.proposal ? 'Awaiting customer confirmation' : 'Automation paused'}</span><button class="outline" data-do="propose">${c.proposal ? 'Change proposal' : 'Propose fix'}</button></div>` : ''}
    <div class="chatFoot">${human ? compose('Reply as operator') : `<span>${ic(isClosed ? 'LockKeyhole' : c.state === 'review' ? 'Headset' : 'Bot')}${isClosed ? 'Chat closed' : c.state === 'review' ? 'Needs review' : 'Agent active'}</span>`}
    <a href="#chat/${c.id}" target="_blank" rel="noopener" title="Open customer chat">${human ? 'Customer view' : 'Customer chat'} ${ic('ExternalLink')}</a></div>`,
     )
@@ -336,7 +367,7 @@ function insights() {
     ['Contacted', s.contacts],
     ['Replied', count((x) => x.replied && x.contacted)],
     ['Confirmed a change', count((x) => x.confirmed && x.contacted)],
-    ['TMS accepted', s.n],
+    ['TMS accepted', count((x) => x.accepted || x.resolved)],
     ['Provisional rescues', s.count],
   ]
     .map(
@@ -345,6 +376,10 @@ function insights() {
     )
     .join('')
   const cost = rows.reduce((n, x) => n + 0.35 * x.outbound + 8 * Number(x.review), 0)
+  const delivered = count((x) => x.scan?.result === 'delivered')
+  const returned = count((x) => x.scan?.result === 'rto')
+  const next = rows.filter((x) => x.scan?.nextAttempt)
+  const ratio = (a, b) => (b ? Math.round((a * 100) / b) + '% · ' + a + '/' + b : 'No scans yet')
   const table = (heading, dict, key) =>
     `<section><h2>${heading}</h2>${Object.entries(dict)
       .map(([v, name]) => {
@@ -375,15 +410,49 @@ function insights() {
       count((x) => x.state === 'opted_out'),
     )}
     <p class="note">Contact time starts at the failed attempt. Only chats with a valid attempt time are included. ${demo ? 'This desk uses simulated shipments.' : ''}</p></section>` +
+    `<section><h2>Final delivery outcomes</h2>
+    ${row('Delivered', delivered)}
+    ${row('RTO among final scans', ratio(returned, delivered + returned))}
+    ${row('Next attempt delivered', ratio(next.filter((x) => x.scan.result === 'delivered').length, next.length))}
+    ${row(
+      'Awaiting a final scan',
+      count((x) => (x.accepted || x.resolved) && !x.scan),
+    )}
+    <p class="note">${demo ? 'Synthetic scans only. Select a booked shipment and use Simulate final scan.' : 'Check TMS record imports matching terminal statuses. Next attempt requires a matching attempt number.'} These are observed outcomes for checked cases. They do not measure incremental lift.</p></section>
+    <section><h2>Dispatch follow-up</h2>
+    ${row(
+      'Disputed updates',
+      count((x) => x.incident),
+    )}
+    ${row(
+      'Open disputes',
+      count((x) => x.incident && ['human', 'review'].includes(x.state)),
+    )}
+    ${row(
+      'Referred to dispatch',
+      count((x) => x.state === 'referred'),
+    )}
+    ${row(
+      'Late replies in review',
+      count((x) => x.lateReply && x.state === 'review'),
+    )}
+    <button class="outline scan" data-do="reviewQueue">Open review queue</button></section>` +
     table('Rescue by failure reason', reasons, 'reason') +
     table('Rescue by language', languages, 'lang') +
     `<section><h2>Estimated cost per rescue</h2><strong class="large">${s.count ? price((cost / s.count).toFixed(2)) : '—'}</strong><p>${price(cost.toFixed(2))} estimated spend across ${s.count} rescues. Assumes ₹0.35 per outbound message and ₹8 per desk review. Excludes hosting and any delivery charges.</p></section>
- <section><h2>How to read these numbers</h2><p>Resolved includes returns. Rescue rate counts confirmed re-attempts, address changes and prepaid switches over contacted shipments. Final delivery depends on the courier scan. Times use IST.</p></section>`
+ <section><h2>How to read these numbers</h2><p>Resolved includes accepted returns. Rescue rate counts re-attempts, address updates and payment links over contacted shipments. A link does not prove payment. Disputes leave both totals. A final return removes rescue credit. Times use IST.</p>
+ ${row(
+   'Payment links pending',
+   count((x) => x.paymentPending && !x.scan && !x.incident),
+ )}</section>`
   )
 }
 async function refresh() {
   if (customer) return phone()
   const ticket = ++version
+  const focus = tab === 'inbox' && selected
+  // Refresh the queue and selected thread together. A later selection wins.
+  const pending = focus ? api('ops/' + focus).catch(() => null) : null
   const data = await api('ops')
   if (ticket !== version) return
   rows = data.rows
@@ -421,7 +490,16 @@ async function refresh() {
   }
   if (!selected && !query && !brand && !reason && !lang && filter === 'all') selected = rows[0]?.id
   renderList()
-  await loadThread()
+  const detail = await pending
+  if (ticket !== version) return
+  if (
+    detail &&
+    selected === focus &&
+    rows.some((x) => x.id === focus && x.state === detail.state)
+  ) {
+    current = detail
+    renderThread(detail)
+  } else await loadThread()
 }
 let shownOffer = null,
   typingOffer
@@ -462,6 +540,15 @@ function renderOptions(c) {
   const option = (text, label) =>
     `<button data-offer="${h(c.offerVersion)}" data-choice="${h(text)}">${h(label)}</button>`
   let menu = other.map((b) => option(b.text, b.label)).join('')
+  if (c.canDispute) {
+    const issue = {
+      en: 'Report a problem',
+      hi: 'समस्या बताएँ',
+      hinglish: 'Galat update report karein',
+      ta: 'பிரச்சினையைத் தெரிவிக்கவும்',
+    }[c.lang]
+    menu += option(issue, issue)
+  }
   if (slots.length) {
     const key = c.messages.length + '-' + slots[0].day
     if (lastQuestion !== key || !c.dates.includes(calendarDay)) calendarDay = slots[0].day
@@ -482,9 +569,9 @@ document.addEventListener('input', (e) => {
   if (!e.target.value.trim()) typingOffer = undefined
   else if (typingOffer === undefined) typingOffer = shownOffer
 })
-async function phone() {
+async function phone(view) {
   const ticket = ++version
-  const c = await api('chat/' + customer)
+  const c = view || (await api('chat/' + customer))
   if (ticket !== version) return
   shownOffer = c.offerVersion
   lastChat = c
@@ -596,6 +683,9 @@ function report(e) {
         invalid_pin: 'That PIN is outside the service area. Check with the customer.',
         invalid_address: 'Include the house number, street, landmark and six-digit PIN.',
         unsafe_reply: 'Remove payment promises, contact details or links.',
+        invalid_scan:
+          'A final scan is already recorded or the shipment is ineligible. Refresh the desk.',
+        scan_conflict: 'A different final status is on file. Check the original TMS record.',
         disabled_action: 'That action is unavailable for this shipment.',
         take_over_first: 'This case is no longer with you. Reopen it in the inbox.',
         tms_401: 'Check the sandbox key.',
@@ -621,6 +711,7 @@ function report(e) {
       unsafe_reply: 'Promises, contact details and external links are blocked.',
       conversation_closed: 'This shipment is locked. Refreshing…',
       unknown_conversation: 'Conversation unavailable.',
+      scan_conflict: 'Final statuses conflict. Please check the original TMS record.',
       busy_retry: 'Update in progress. Try again shortly.',
     }[e.message] || 'Couldn’t update the desk. Please retry.'
   if (!current && !$('thread'))
@@ -644,13 +735,16 @@ document.addEventListener('click', async (e) => {
     }
     if (customer && b.dataset.choice) {
       busy = true
-      await api('chat/' + customer, {
+      version++
+      b.setAttribute('aria-busy', 'true')
+      const result = await api('chat/' + customer, {
         text: b.dataset.choice,
+        includeView: true,
         offerVersion: b.dataset.offer || null,
       })
       $('composer')?.reset()
       typingOffer = undefined
-      await refresh()
+      await phone(result.view)
       return
     }
     if (b.dataset.id) {
@@ -666,6 +760,40 @@ document.addEventListener('click', async (e) => {
       return
     }
     switch (cmd) {
+      case 'reviewQueue':
+        tab = 'inbox'
+        filter = 'review'
+        query = reason = brand = lang = ''
+        $('search').value = ''
+        $('desk').classList.remove('read', 'showDetails')
+        renderList(true)
+        await refresh()
+        break
+      case 'scan':
+        modal(
+          'Simulate final scan',
+          'scanResult',
+          select(
+            'result',
+            'Courier outcome',
+            current.outcome.action === 'rto'
+              ? { rto: 'Returned to origin' }
+              : { delivered: 'Delivered', rto: 'Returned to origin' },
+            '',
+            false,
+          ) +
+            '<p>This adds one final outcome to your demo inbox and Insights. It cannot change a real shipment.</p>',
+          'Record simulated scan',
+        )
+        break
+      case 'refer':
+        modal(
+          'Log dispatch handoff',
+          'referCase',
+          '<p>Record this only after you have passed the original receipt and correction to dispatch. This closes the desk conversation without changing the TMS or sending a message. It stays excluded from rescues.</p>',
+          'Record handoff',
+        )
+        break
       case 'propose':
         proposeFix(current)
         break
@@ -698,7 +826,7 @@ document.addEventListener('click', async (e) => {
         modal(
           'TMS record',
           'receipt',
-          `<p>Shipment status · <b>${h(rec.status)}</b></p><p>Timeline events · ${rec.timelineSize ?? 'Unavailable'}</p><p>Events matching this action · ${rec.matchingEvents ?? 'Unavailable'}</p><p>Counts include earlier events for this AWB. Check the write history for individual attempts.</p>`,
+          `<p>Shipment status · <b>${h(rec.status)}</b></p>${rec.paymentMode ? '<p>Payment mode · ' + h(rec.paymentMode) + '</p>' : ''}<p>Timeline events · ${rec.timelineSize ?? 'Unavailable'}</p><p>Events matching this action · ${rec.matchingEvents ?? 'Unavailable'}</p><p>Counts include earlier events for this AWB. Check the write history for individual attempts.</p>`,
           'Close',
         )
         break
@@ -843,6 +971,7 @@ document.addEventListener('click', async (e) => {
   } catch (err) {
     report(err)
   } finally {
+    b.removeAttribute('aria-busy')
     busy = false
   }
 })
@@ -853,17 +982,31 @@ document.addEventListener('submit', async (e) => {
     d = Object.fromEntries(new FormData(form))
   busy = true
   const btn = form.querySelector('.primary,.send')
-  if (btn) btn.disabled = true
+  if (btn) {
+    btn.disabled = true
+    btn.setAttribute('aria-busy', 'true')
+  }
+  version++
   try {
     if (form.id === 'composer') {
       if (!d.text.trim()) return
-      await api(customer ? 'chat/' + customer : 'ops/' + selected, {
+      const result = await api(customer ? 'chat/' + customer : 'ops/' + selected, {
         text: d.text,
         command: 'reply',
-        ...(customer ? { offerVersion: typingOffer === undefined ? shownOffer : typingOffer } : {}),
+        ...(customer
+          ? {
+              includeView: true,
+              offerVersion: typingOffer === undefined ? shownOffer : typingOffer,
+            }
+          : {}),
       })
       typingOffer = undefined
       form.reset()
+      if (customer) {
+        await phone(result.view)
+        $('composer')?.querySelector('input')?.focus()
+        return
+      }
     }
     if (form.id === 'login') {
       sessionStorage.opsToken = token = d.token
@@ -891,6 +1034,15 @@ document.addEventListener('submit', async (e) => {
       await api('ops/' + selected, { ...d, command: 'propose' })
       toast('Proposal sent for customer confirmation.')
     }
+    if (form.id === 'scanResult' || form.id === 'referCase') {
+      const scan = form.id === 'scanResult'
+      await api('ops/' + selected, { command: scan ? 'simulate_scan' : 'refer', ...d })
+      toast(
+        scan
+          ? 'Simulated scan recorded in Insights.'
+          : 'Handoff recorded. Original update retained.',
+      )
+    }
     if (form.id === 'newDemo') {
       const result = await api('ops/demo', d)
       selected = result.id
@@ -908,7 +1060,10 @@ document.addEventListener('submit', async (e) => {
     report(err)
   } finally {
     busy = false
-    if (btn) btn.disabled = false
+    if (btn) {
+      btn.disabled = false
+      btn.removeAttribute('aria-busy')
+    }
   }
 })
 await refresh().catch(report)

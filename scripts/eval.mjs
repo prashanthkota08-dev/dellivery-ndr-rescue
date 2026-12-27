@@ -13,6 +13,7 @@ const data = load('sample_conversations')
 const shipments = load('ndr_events')
 const monday = Date.parse('2026-12-14T04:00Z')
 const results = {},
+  languages = {},
   fail = []
 let outbound = 0,
   rescued = 0,
@@ -63,6 +64,10 @@ for (const row of data) {
   if (g.action === 'opt_out') ok &&= c.stopped
   if (g.action === 'prepaid') ok &&= body.mode === 'prepaid'
   const stat = (results[g.action] ??= { pass: 0, total: 0 })
+  const group = (languages[row.language] ??= { pass: 0, total: 0, unexpectedWrites: 0 })
+  group.total++
+  if (ok) group.pass++
+  if (writes.some((w) => w.action !== g.action) || writes.length > 1) group.unexpectedWrites++
   stat.total++
   if (ok) stat.pass++
   else fail.push([c.id, g.action, actual || c.state, c.lang])
@@ -74,6 +79,7 @@ const cost =
   outbound * Number(process.env.MESSAGE_INR || 0.35) +
   escalated * Number(process.env.REVIEW_INR || 8)
 console.table(results)
+console.table(languages)
 console.log({
   shipments: shipments.length,
   passed: data.length - fail.length,

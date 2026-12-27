@@ -1,6 +1,15 @@
 import { policy, mask, risk, optOut, customerText } from './policy.mjs'
 import { say, intro } from './copy.mjs'
-import { language, confirmed, negative, intent, validDay, schedule, parseAddress } from './nlu.mjs'
+import {
+  language,
+  confirmed,
+  accepts,
+  negative,
+  intent,
+  validDay,
+  schedule,
+  parseAddress,
+} from './nlu.mjs'
 import { Failure } from './tms.mjs'
 
 export function event(c, label, at = Date.now()) {
@@ -9,7 +18,7 @@ export function event(c, label, at = Date.now()) {
 }
 const actions = {
   reattempt: 'new slot',
-  prepaid: 'prepaid',
+  prepaid: 'payment link',
   rto: 'return',
   address_update: 'new address',
   opt_out: 'opt-out',
@@ -71,7 +80,8 @@ export function tick(c, now, delay = 3600000) {
   if (!c.reminded && now >= due) {
     c.reminded = due
     event(c, 'One-time reminder', due)
-    send(c, say(c, 'reminder'), due)
+    send(c, c.queuedReminder || say(c, 'reminder'), due)
+    delete c.queuedReminder
   }
   const reviewAt = c.reviewAt || c.reminded + delay
   if (c.reminded && now >= reviewAt) {
@@ -101,9 +111,29 @@ function reply(c, key, now, params) {
   send(c, say(c, key, params), now)
 }
 function handoff(c, now, label) {
+  reset(c)
   c.state = 'review'
   event(c, label, now)
   reply(c, 'ops', now)
+}
+function challengesReceipt(t, now) {
+  if (
+    confirmed(t) ||
+    /^(?:ok )?(?:thanks|thank you|धन्यवाद|शुक्रिया|நன்றி|thank you so much)[.! ]*$/i.test(t)
+  )
+    return false
+  if (negative(t) || ['ops', 'dispute', 'rto', 'address_update', 'reattempt'].includes(intent(t)))
+    return true
+  const { date, slot, rejectDay, rejectSlot } = schedule(t, now)
+  return !!(
+    date ||
+    slot ||
+    rejectDay ||
+    rejectSlot ||
+    /\b(?:mistake|incorrect|wrong|change|problem|error|issue|cancel|reschedule|undo|galat|badlo|nahi|nhi)\b|not what|didn't agree|गलत|बदल|नहीं|समस्या|தவற|மாற்ற|பிரச்சினை|வேண்டாம்/i.test(
+      t,
+    )
+  )
 }
 function propose(c, action, payload, now) {
   if (!policy(c.brand).actions.includes(action) || (action === 'prepaid' && c.mode !== 'COD'))
@@ -153,6 +183,7 @@ export async function flush(c, io, now = Date.now()) {
     return
   }
   c.outcome = { action, payload }
+  if (action === 'prepaid') c.mode = 'PREPAID_PENDING'
   c.resolved = now
   c.state = action === 'rto' ? 'returned' : 'rescued'
   reply(c, 'done_' + action, now, detail(c, payload))
@@ -166,13 +197,13 @@ async function submit(c, io, now, op) {
 export async function receive(c, text, io, now = Date.now()) {
   if (c.stopped) return
   const t = customerText(text)
-  const lang = language(t, c.lang)
+  const lang = language(t === '[private code]' ? text : t, c.lang)
   const p = policy(c.brand)
   c.lang = p.languages.includes(lang) ? lang : c.lang
   c.messages.push({ text: t, role: 'customer', at: now })
   c.replied = true
   event(c, 'Customer replied', now)
-  if (optOut(t)) {
+  if (optOut(text)) {
     if (c.pending) c.unverified = c.pending
     reset(c)
     reply(c, 'done_opt_out', now)
@@ -182,14 +213,33 @@ export async function receive(c, text, io, now = Date.now()) {
     event(c, 'Opt-out · messaging disabled', now)
     return submit(c, io, now, { action: 'opt_out', payload: {} })
   }
-  if (c.pending || c.resolved || ['closed', 'review'].includes(c.state)) return
+  if (c.pending || ['closed', 'referred'].includes(c.state)) return
+  // Once accepted, the TMS has no amend/cancel endpoint. Freeze the write,
+  // keep the original receipt and let dispatch investigate outside this NDR.
+  if (c.resolved) {
+    if (!c.incident && challengesReceipt(t, now)) {
+      c.incident = { opened: now }
+      c.state = 'review'
+      event(c, 'Customer disputed confirmed update · dispatch review', now)
+      reply(c, 'incident', now)
+    }
+    return
+  }
+  if (c.state === 'review') {
+    if (c.intent === 'no_reply' && !c.lateReply) {
+      c.lateReply = true
+      event(c, 'Late reply · desk still owns this case', now)
+      reply(c, 'ops', now)
+    }
+    return
+  }
   if (c.state === 'human') {
     // Only the explicit question sent by this operator may be confirmed.
     // A correction or any unrelated answer withdraws the offer.
     if (!c.offer?.fromDesk) return
     const { action, payload } = c.offer
     if (
-      !confirmed(t) ||
+      !accepts(t, action) ||
       !p.actions.includes(action) ||
       (action === 'reattempt' && !validDay(payload.date, now))
     ) {
@@ -202,6 +252,11 @@ export async function receive(c, text, io, now = Date.now()) {
   }
   if (!p.languages.includes(lang)) return handoff(c, now, 'Unsupported language')
   c.state = 'active'
+  if (t === '[private code]') {
+    delete c.offer
+    event(c, 'Private code discarded · confirmation cleared', now)
+    return reply(c, 'private_code', now)
+  }
   const who = intent(t)
   if (who === 'close_politely') {
     reset(c)
@@ -223,7 +278,7 @@ export async function receive(c, text, io, now = Date.now()) {
     c.intent = risk.test(t) ? 'no_promise' : 'redirect'
     return reply(c, c.intent, now)
   }
-  if (c.offer && confirmed(t)) {
+  if (c.offer && accepts(t, c.offer.action)) {
     const { action, payload } = c.offer
     if (action === 'reattempt' && !validDay(payload.date, now)) {
       reset(c)
@@ -248,6 +303,23 @@ export async function receive(c, text, io, now = Date.now()) {
     return reply(c, 'paused', now)
   }
   const { date, slot, rejectDay, rejectSlot } = schedule(t, now)
+  if (
+    who === 'address_update' &&
+    (date || slot) &&
+    !/\b(?:morning|evening|sunday|sun) (?:road|street|lane|park|school|market|apartments)\b/i.test(
+      t,
+    )
+  )
+    return handoff(c, now, 'Address and time requested together · review both changes')
+  if (
+    /\b(?:only if|provided that|unless|on condition|as long as)\b|तभी जब|अगर|என்றால் மட்டும்/i.test(
+      t,
+    )
+  ) {
+    reset(c)
+    event(c, 'Conditional request · consent withheld', now)
+    return reply(c, 'paused', now)
+  }
   if (
     who === 'rto' &&
     (date ||
@@ -318,20 +390,30 @@ export async function receive(c, text, io, now = Date.now()) {
   }
 }
 export function operator(c, command, text, now = Date.now()) {
-  if (c.stopped || c.pending || c.resolved || c.state === 'closed')
+  if (
+    c.stopped ||
+    c.pending ||
+    (c.resolved && !c.incident) ||
+    ['closed', 'referred'].includes(c.state)
+  )
     throw new Failure(409, 'conversation_closed')
   if (command === 'takeover') {
     c.state = 'human'
     reset(c)
     event(c, 'Desk took over · automation paused', now)
   } else if (c.state !== 'human') throw new Failure(409, 'take_over_first')
+  else if (c.incident && command === 'refer') {
+    c.incident.referred = now
+    c.state = 'referred'
+    event(c, 'Desk recorded dispatch handoff · original receipt retained', now)
+  } else if (c.incident && command !== 'reply') throw new Failure(409, 'incident_locked')
   else if (command === 'resume') {
     reset(c)
     c.state =
       c.replied || c.reminded || (c.reminderAt && now >= c.reminderAt) ? 'active' : 'waiting'
     event(c, 'Automation resumed', now)
   } else if (command === 'reply') {
-    if (risk.test(text) || /(?:https?:|www\.|@\w+|guarantee)/i.test(text))
+    if (risk.test(text) || mask(text) !== text || /(?:https?:|www\.|@\w+|guarantee)/i.test(text))
       throw new Failure(422, 'unsafe_reply')
     reset(c)
     send(c, mask(text), now, 'ops')

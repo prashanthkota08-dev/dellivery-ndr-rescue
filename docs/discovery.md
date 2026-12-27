@@ -20,6 +20,8 @@ Poll the open feed and deduplicate by tenant, AWB and NDR ID. Start chat within 
 
 One reminder after 60 minutes of silence, then queue for review at 120 minutes. These timings are pilot assumptions. Stop immediately on opt-out, end abuse politely, and withhold any claim of success while the transport response is uncertain.
 
+If a customer disputes a confirmed booking, show the original slot and receipt to the desk, stop further automated changes, and record the dispatch handoff. A pending payment link needs follow-up. Neither case proves final delivery.
+
 ## How we decide after four weeks
 
 | Measure | Definition and goal |

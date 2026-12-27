@@ -31,6 +31,8 @@ The database lease serialises turns for one case. The encrypted pending record s
 
 **What was a bug that testing exposed?**
 
+One smoke test expected a switch to prepaid to mean the shipment was now prepaid. Reading the actual shipment showed `PAYMENT_LINK_SENT` and `PREPAID_PENDING`. The customer and the desk now see that payment is pending. The full smoke test checks both fields. This distinction matters because a customer could otherwise believe nothing remains to pay.
+
 A payment negation such as “I don’t want to pay online” matched the broad return rule. Payment refusal is now evaluated separately. A slot correction such as “not tomorrow” clears the proposed date so a later “yes” cannot book it. Run `node --test tests/field.test.mjs`. Explain why all supplied samples passed even before these errors were found.
 
 **Could a single write still be the wrong write?**
@@ -40,6 +42,14 @@ Yes. Imagine a customer reading a morning delivery proposal on a phone. An opera
 **How do you prevent outreach after STOP?**
 
 The contact key is derived per tenant. STOP is checked before normal decisions and human takeover. Only one acknowledgement is sent. New NDRs for the same contact are suppressed. If no phone is present, only the AWB fallback is available. A production rollout needs reliable contact identity and cross-case coordination for simultaneous requests.
+
+**What does the new dispute workflow actually change?**
+
+Show `challengesReceipt` in the agent, the operator restrictions in `operator` and `deskProposal`, and the summary in `src/store.mjs`. A dispute freezes writes and preserves the accepted receipt. The desk can investigate and record a referral. The original booking remains in the transport system until dispatch corrects it. A repeated “yes” is harmless. A genuine correction needs human attention. The request key alone cannot determine which slot the customer intended.
+
+**What is the difference between an accepted update and a delivered shipment?**
+
+An acknowledgement proves that the TMS accepted an instruction. A later final status from a matching shipment can establish where it ended up. The next-attempt metric also needs an explicit attempt number. Show the checks in `src/receipts.mjs` and the denominator in `public/desk.js`. An incomplete group of manually checked shipments cannot support an estimate of programme impact.
 
 **Why is 100% replay accuracy insufficient?**
 

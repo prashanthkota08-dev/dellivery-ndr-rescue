@@ -132,10 +132,10 @@ const messages = {
     'முகவரி புதுப்பிக்கப்பட்டது. நன்றி!',
   ],
   done_prepaid: [
-    'Switched to prepaid. Please use only the official payment link from Dellivery.',
-    'प्रीपेड हो गया है। सिर्फ़ Dellivery के आधिकारिक लिंक से भुगतान करें।',
-    'Prepaid ho gaya. Sirf Dellivery ka official payment link use karein.',
-    'முன்பணம் செலுத்தும் முறைக்கு மாற்றப்பட்டது. Dellivery அதிகாரப்பூர்வ இணைப்பை மட்டும் பயன்படுத்தவும்.',
+    'Dellivery has sent the payment link. Payment is pending. Use only the official link and never share an OTP or UPI PIN here.',
+    'Dellivery ने भुगतान का लिंक भेजा है। भुगतान अभी बाकी है। सिर्फ़ आधिकारिक लिंक का उपयोग करें। यहाँ ओटीपी या यूपीआई पिन न भेजें।',
+    'Dellivery ne payment link bheja hai. Payment abhi baaki hai. Sirf official link use karein. Yahan OTP ya UPI PIN na bhejein.',
+    'Dellivery பணம் செலுத்தும் இணைப்பை அனுப்பியுள்ளது. கட்டணம் இன்னும் நிலுவையில் உள்ளது. அதிகாரப்பூர்வ இணைப்பை மட்டும் பயன்படுத்தவும். ஓடிபி அல்லது யுபிஐ பின் எண்ணை இங்கு பகிர வேண்டாம்.',
   ],
   done_rto: [
     'Return to sender confirmed. Thank you for letting us know.',
@@ -184,6 +184,18 @@ const messages = {
     'हमारी टीम को जाँच के लिए भेज दिया है।',
     'Team ko check karne ke liye bhej diya hai.',
     'சரிபார்க்க எங்கள் குழுவிற்கு அனுப்பியுள்ளேன்.',
+  ],
+  private_code: [
+    'Please never share an OTP, password or payment PIN. I removed that message. For an address, share only the six-digit postal code.',
+    'कभी भी ओटीपी, पासवर्ड या भुगतान पिन न भेजें। संदेश हटा दिया गया है। पते के लिए सिर्फ़ 6 अंकों का डाक पिनकोड भेजें।',
+    'OTP, password ya payment PIN kabhi na bhejein. Message hata diya hai. Address ke liye sirf 6 digit ka postal PIN bhejein.',
+    'ஓடிபி, கடவுச்சொல் அல்லது பணம் செலுத்தும் பின் எண்ணைப் பகிர வேண்டாம். அந்தச் செய்தி நீக்கப்பட்டது. முகவரிக்கு ஆறு இலக்க அஞ்சல் குறியீடு மட்டும் அனுப்பவும்.',
+  ],
+  incident: [
+    'I’m sorry for the trouble. The original update is still on record. I’ve flagged it for our team to check with dispatch. I haven’t made another change.',
+    'असुविधा के लिए खेद है। पुराना बदलाव अभी दर्ज है। हमारी टीम डिलीवरी केंद्र से जाँच करेगी। मैंने कोई नया बदलाव नहीं किया है।',
+    'Takleef ke liye maaf karein. Purana update abhi record mein hai. Team delivery centre se check karegi. Maine koi naya change nahi kiya hai.',
+    'சிரமத்திற்கு மன்னிக்கவும். பழைய மாற்றம் இன்னும் பதிவில் உள்ளது. எங்கள் குழு டெலிவரி மையத்துடன் சரிபார்க்கும். புதிய மாற்றம் எதுவும் செய்யவில்லை.',
   ],
   dispute: [
     'Thanks for letting us know. I’ve paused this delivery chat for the team to check. No shipment change was made.',

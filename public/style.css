@@ -835,6 +835,32 @@ dialog input {
 #choices button:hover {
   background: #dcf9ef;
 }
+button[aria-busy='true'] {
+  cursor: progress;
+  position: relative;
+  overflow: hidden;
+}
+button[aria-busy='true']::after {
+  content: '';
+  position: absolute;
+  width: 55%;
+  height: 3px;
+  bottom: 0;
+  left: 0;
+  background: currentColor;
+  animation: progress-slide 1s infinite alternate ease-in-out;
+}
+@keyframes progress-slide {
+  to {
+    transform: translateX(85%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button[aria-busy='true']::after {
+    animation: none;
+    width: 100%;
+  }
+}
 #choices .days {
   flex-basis: 100%;
   display: flex;
@@ -900,6 +926,25 @@ dialog input {
 .receipt button {
   margin-top: 6px;
 }
+.row .flag {
+  color: #a33829;
+  font-weight: 600;
+}
+.alert {
+  color: #85311f;
+  background: #fff0e7;
+  line-height: 1.45;
+}
+button.scan {
+  margin-top: 14px;
+  width: 100%;
+  font-size: 0.88rem;
+}
+.field strong {
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
 dialog {
   max-height: 94dvh;
   overflow: auto;

@@ -54,6 +54,13 @@ export class TMS {
         status = r.status
         if (r.ok) {
           const result = r.status === 204 ? {} : await r.json()
+          if (
+            body &&
+            (result?.accepted === false || result?.ok === false || result?.success === false)
+          ) {
+            observe('Update rejected')
+            throw new Failure(422, 'tms_rejected')
+          }
           observe('HTTP ' + status)
           return result
         }

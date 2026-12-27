@@ -47,10 +47,13 @@ export async function receipt(db, c, tms) {
   const raw = await tms.shipment(c.awb)
   const ship = raw.shipment || raw.data?.shipment || raw.data || raw
   if (ship.awb && ship.awb !== c.awb) throw new Failure(502, 'mismatched_awb')
-  const timeline = raw.timeline || ship.timeline
+  const timeline = raw.timeline || raw.data?.timeline || ship.timeline
   // Allowlist status codes only. Never forward TMS records, remarks or addresses.
   const status = String(ship.status || '').toUpperCase()
-  const allowed = /^[A-Z_ -]{2,45}$/.test(status)
+  const allowed =
+    /^(?:DELIVERED|RTO_DELIVERED|RETURNED_TO_ORIGIN|RETURNED_TO_SENDER|RTO_COMPLETED|RTO|RTO_INITIATED|RTO_CONFIRMED|IN_TRANSIT|OUT_FOR_DELIVERY|NDR|NDR_OPEN|OPEN|CLOSED|REATTEMPT_SCHEDULED|RESCHEDULED|PAYMENT_PENDING|ADDRESS_UPDATED)$/.test(
+      status,
+    )
   const changes = Array.isArray(timeline)
     ? timeline.map((row) =>
         String(row.event || row.type || row.action || '')
@@ -60,15 +63,40 @@ export async function receipt(db, c, tms) {
     : null
   const matches = {
     reattempt: /reattempt|reschedul/,
-    prepaid: /prepaid|paymentmode/,
+    prepaid: /prepaid|paymentmode|paymentlinksent/,
     address_update: /address/,
     rto: /rto|returntosender/,
-    opt_out: /optout/,
+    opt_out: /opt(?:ed)?out/,
   }
-  const action = c.outcome?.action || c.pending?.action || (c.stopped ? 'opt_out' : null)
+  const action =
+    c.trace?.at(-1)?.action ||
+    c.outcome?.action ||
+    c.pending?.action ||
+    (c.stopped ? 'opt_out' : null)
+  // A booking, a return request and an in-transit return are not final scans.
+  // Only import a terminal status with a matching shipment identity.
+  const terminal =
+    ship.awb === c.awb && c.outcome && allowed
+      ? {
+          DELIVERED: 'delivered',
+          RTO_DELIVERED: 'rto',
+          RETURNED_TO_ORIGIN: 'rto',
+          RETURNED_TO_SENDER: 'rto',
+          RTO_COMPLETED: 'rto',
+        }[status]
+      : null
   return {
     source: 'sandbox',
     status: allowed ? status : 'Unavailable',
+    paymentMode: ['COD', 'PREPAID_PENDING', 'PREPAID'].includes(ship.payment_mode)
+      ? ship.payment_mode
+      : null,
+    terminal: terminal || null,
+    nextAttempt:
+      !!terminal &&
+      c.outcome.action === 'reattempt' &&
+      Number.isInteger(ship.attempt_no) &&
+      ship.attempt_no === Number(c.attempt) + 1,
     timelineSize: changes?.length ?? null,
     matchingEvents:
       changes && action ? changes.filter((t) => matches[action]?.test(t)).length : null,

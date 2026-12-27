@@ -29,10 +29,15 @@ await call('eval/conversations', {}, 400)
 await call('eval/conversations/' + '0'.repeat(64) + '/messages', { text: 'test' }, 404)
 console.log('PASS both evaluation routes respond to invalid inputs')
 const initial = await call('ops')
+const views = new Map()
 async function send(id, text) {
   const path = 'chat/' + id
-  const { offerVersion } = await call(path)
-  return call(path, { text, offerVersion })
+  const { offerVersion } = views.get(id) || (await call(path))
+  const reply = await call(path, { text, offerVersion, includeView: true })
+  assert.ok(reply.view?.messages)
+  assert.equal(reply.view.trace, undefined)
+  views.set(id, reply.view)
+  return reply
 }
 assert.ok(initial.demo, 'Run against a demo instance only')
 const fresh = async (reason) => {
@@ -100,7 +105,11 @@ console.log('PASS operator metrics reflect the synthetic outcomes')
 const drill = async (scenario, lang = 'en') => {
   const { id } = await call('ops/demo', { reason: 0, scenario, lang })
   return {
-    view: () => call('chat/' + id),
+    view: async () => {
+      const view = await call('chat/' + id)
+      views.set(id, view)
+      return view
+    },
     say: (text) => send(id, text),
     stale: (offerVersion) => call('chat/' + id, { text: 'yes', offerVersion }, 409),
     desk: (body) => call('ops/' + id, body),
@@ -131,6 +140,7 @@ await guided.say('नहीं')
 await guided.say('हाँ')
 assert.equal((await guided.desk({ command: 'verify' })).effects, 0)
 await guided.desk({ ...cmd, slot: 'evening' })
+await guided.view()
 assert.equal((await guided.stale(oldOffer)).error, 'offer_changed')
 assert.equal((await guided.desk({ command: 'verify' })).effects, 0)
 await guided.say('हाँ, सही है')
@@ -163,6 +173,44 @@ const silent = await quiet.desk()
 assert.equal(silent.state, 'review')
 assert.equal(silent.history.filter((h) => h.label === 'One-time reminder').length, 1)
 console.log('PASS timed handoff after exactly one reminder')
+await quiet.say('कल शाम आना')
+const late = await quiet.desk()
+assert.equal(late.lateReply, true)
+assert.equal(late.state, 'review')
+assert.match(late.messages.at(-1).text, /टीम/)
+console.log('PASS late reply acknowledged while the operator retains control')
+await lost.say('நேரம் தவறு')
+assert.equal((await lost.desk()).state, 'review')
+await lost.desk({ command: 'takeover' })
+await lost.desk({ command: 'reply', text: 'Checking with dispatch.' })
+await lost.desk({ command: 'refer' })
+const incident = await lost.desk()
+assert.equal(incident.state, 'referred')
+assert.equal(incident.receipt.effects, 1)
+assert.equal(incident.trace.length, 2)
+assert.equal(incident.outcome.payload.slot, 'evening')
+console.log('PASS disputed booking preserves the original receipt and records dispatch handoff')
+await guided.desk({ command: 'simulate_scan', result: 'delivered' })
+const observed = await guided.desk()
+assert.equal(observed.scan.result, 'delivered')
+assert.equal(observed.scan.nextAttempt, true)
+const newRows = (await call('ops')).rows
+assert.ok(newRows.find((x) => x.id === observed.id).scan)
+assert.equal(newRows.find((x) => x.id === incident.id).resolved, undefined)
+console.log('PASS simulated final outcome tracked separately from disputed updates')
+const secure = await fresh(1)
+await secure.customer('Flat 9, Test Road near School')
+await secure.customer('My OTP is 110016')
+await secure.customer('yes')
+const protectedCase = await secure.read()
+assert.equal(protectedCase.outcome, null)
+assert.doesNotMatch(JSON.stringify(protectedCase.messages), /110016/)
+console.log('PASS OTP discarded without address change')
+const declined = await fresh(0)
+await declined.customer(day + ' shaam ko ghar pe nahi hu')
+await declined.customer('haan')
+assert.equal((await declined.read()).outcome, null)
+console.log('PASS unavailable customer is not booked')
 console.log(
   'These checks never submit to the remote TMS. Use scripts/smoke.mjs for a real sandbox write.',
 )

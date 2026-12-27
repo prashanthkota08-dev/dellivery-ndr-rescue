@@ -1,10 +1,11 @@
 import { TMS, Failure, digest } from './tms.mjs'
 import { start, receive, flush, tick, operator, event, deskProposal } from './agent.mjs'
 import { seed, demoEvent } from './demo.mjs'
-import { optOut, policy, customerText } from './policy.mjs'
+import { optOut, policy, customerText, digits } from './policy.mjs'
+import { say } from './copy.mjs'
 import { demoClient, receipt } from './receipts.mjs'
 import { choices, dates } from './choices.mjs'
-import { confirmed } from './nlu.mjs'
+import { accepts } from './nlu.mjs'
 
 const json = (data, status = 200) =>
   Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } })
@@ -41,6 +42,9 @@ const publicCase = ({
   reminded,
   dropReceipt,
   offer,
+  incident,
+  lateReply,
+  scan,
 }) => ({
   id,
   awb,
@@ -64,6 +68,9 @@ const publicCase = ({
   reviewAt,
   reminded,
   dropReceipt,
+  incident,
+  lateReply,
+  scan,
   proposal: offer?.fromDesk ? offer.action : null,
   allowed: policy(brand).actions.filter((a) => a !== 'prepaid' || mode === 'COD'),
   dates: dates(),
@@ -87,11 +94,20 @@ export function createApp(db, env, transport = fetch) {
     if (!e?.awb || !e.ndr_id) throw new Failure(502, 'invalid_event')
     const scope = demoScope || (await scopeFor(key))
     const id = await db.identify(scope, e.awb, e.ndr_id)
-    const contact = await db.identify(scope, e.customer?.phone || e.awb)
+    // Normalize domestic and +91 forms before deriving the suppression key.
+    const raw = String(e.customer?.phone || '')
+    const phone = digits(raw).replace(/\D/g, '')
+    const contact = await db.identify(
+      scope,
+      /^(?:91|0)?\d{10}$/.test(phone) ? phone.slice(-10) : raw || e.awb,
+    )
     const existing = await db.read(id)
+    const optedOut = !!(e.opted_out || e.customer?.opted_out)
+    if (optedOut) await db.put('stop:' + contact, 1)
     if (existing) {
       // A different shipment for the same recipient may have opted out since ingestion.
-      if (!existing.stopped && (await db.get('stop:' + existing.contact))) {
+      if (optedOut && existing.contact !== contact) await db.put('stop:' + existing.contact, 1)
+      if (!existing.stopped && (optedOut || (await db.get('stop:' + existing.contact)))) {
         return update(id, async (c) => c, scope)
       }
       return existing
@@ -101,6 +117,7 @@ export function createApp(db, env, transport = fetch) {
     const delay = demoScope && settings.fast ? 15000 : db.delay
     c.reminderAt = c.created + delay
     c.reviewAt = c.reminderAt + delay
+    if (c.state === 'waiting') c.queuedReminder = say(c, 'reminder')
     c.dropReceipt = !!(demoScope && settings.dropReceipt)
     await db.save(c, true)
     return c
@@ -140,20 +157,28 @@ export function createApp(db, env, transport = fetch) {
   }
   async function update(id, fn, scope = null) {
     return db.locked(id, async () => {
-      const c = await db.read(id)
+      const { item: c, suppressed } = await db.readWithSuppression(id)
       if (!c || (scope && scope !== c.scope)) throw new Failure(404, 'unknown_conversation')
-      if (!c.stopped && (await db.get('stop:' + c.contact))) {
+      if (!c.stopped && suppressed) {
+        delete c.offer
+        delete c.queuedReminder
+        if (c.pending && c.pending.action !== 'opt_out') {
+          c.unverified = c.pending
+          delete c.pending
+          event(c, 'Pending change held for verification · contact opted out')
+        }
         c.stopped = true
         c.state = 'opted_out'
         event(c, 'Further contact suppressed')
       }
       const result = await fn(c)
+      if (c.replied || c.stopped || c.state !== 'waiting') delete c.queuedReminder
       await db.save(c)
       return result
     })
   }
   async function readCurrent(id, scope) {
-    const row = await db.read(id)
+    const { item: row, suppressed } = await db.readWithSuppression(id)
     if (!row || (scope && scope !== row.scope)) throw new Failure(404, 'unknown_conversation')
     if (
       !row.stopped &&
@@ -162,7 +187,7 @@ export function createApp(db, env, transport = fetch) {
           (row.reminded
             ? row.reviewAt || row.reminded + db.delay
             : row.reminderAt || row.created + db.delay)) ||
-        (await db.get('stop:' + row.contact)))
+        suppressed)
     ) {
       return update(
         id,
@@ -178,6 +203,20 @@ export function createApp(db, env, transport = fetch) {
   // A web reply is tied to the exact question shown in that browser.
   // Eval stays text-only and processes each customer's turns in sequence.
   const versionFor = (c) => (c.offer ? c.offer.version || 'legacy-' + c.messages.length : null)
+  function chatView(c) {
+    const now = Date.now()
+    return {
+      brand: c.brand,
+      lang: c.lang,
+      dates: dates(now),
+      messages: c.messages,
+      state: c.state,
+      canDispute: !!c.resolved && !c.incident && !c.stopped,
+      stopped: c.stopped,
+      offerVersion: versionFor(c),
+      choices: choices(c, now),
+    }
+  }
   async function inbound(id, text, scope, web) {
     return update(
       id,
@@ -187,7 +226,7 @@ export function createApp(db, env, transport = fetch) {
           !c.stopped &&
           !optOut(text) &&
           c.offer &&
-          confirmed(customerText(text)) &&
+          accepts(customerText(text), c.offer.action) &&
           web.offerVersion !== versionFor(c)
         ) {
           event(c, 'Stale confirmation blocked · new consent required')
@@ -197,19 +236,26 @@ export function createApp(db, env, transport = fetch) {
         const n = c.messages.length
         if (optOut(text)) await db.put('stop:' + c.contact, 1)
         await receive(c, text, io(c))
+        if (web?.includeView === true)
+          return { messages: customerMessages(c, n), view: chatView(c) }
         return { messages: customerMessages(c, n) }
       },
       scope,
     )
   }
-  async function timers() {
+  async function timers(limit = 25) {
     const now = Date.now()
-    const due = await db.due(now)
+    const due = await db.due(now, limit)
     for (const row of due) {
-      await update(row.id, async (c) => {
-        if (c.pending?.retryAt && c.pending.retryAt <= now) await flush(c, io(c), now)
-        else tick(c, now, db.delay)
-      })
+      try {
+        await update(row.id, async (c) => {
+          if (c.pending?.retryAt && c.pending.retryAt <= now) await flush(c, io(c), now)
+          else tick(c, now, db.delay)
+        })
+      } catch {
+        // A busy or unreadable case must not starve the rest of the batch.
+        console.warn('Due case deferred. Will retry on the next pass.')
+      }
     }
     return due.length
   }
@@ -256,18 +302,7 @@ export function createApp(db, env, transport = fetch) {
         const result = await inbound(id, requireValue(body.text, 1500), null, body)
         return json(result, result.error ? 409 : 200)
       }
-      const c = await readCurrent(id)
-      const now = Date.now()
-      return json({
-        brand: c.brand,
-        lang: c.lang,
-        dates: dates(now),
-        messages: c.messages,
-        state: c.state,
-        stopped: c.stopped,
-        offerVersion: versionFor(c),
-        choices: choices(c, now),
-      })
+      return json(chatView(await readCurrent(id)))
     }
     if (env.OPS_TOKEN && req.headers.get('authorization') !== 'Bearer ' + env.OPS_TOKEN)
       throw new Failure(401, 'operator_required')
@@ -279,7 +314,7 @@ export function createApp(db, env, transport = fetch) {
     if (visitor && visitor.length > 512) throw new Failure(400, 'invalid_key')
     const sandbox = live || visitor
     const scope = sandbox ? await scopeFor(sandbox) : 'demo:' + (await db.identify(session))
-    if (!sandbox) await seed(db, scope)
+    if (!sandbox && (path === '/api/ops' || path === '/api/ops/demo')) await seed(db, scope)
     if (path === '/api/ops' && !post) {
       const rows = await db.list(scope)
       return json({
@@ -322,7 +357,34 @@ export function createApp(db, env, transport = fetch) {
             id,
             async (c) => {
               tick(c, Date.now(), db.delay)
-              if (body.command === 'verify') return receipt(db, c, c.key ? client(c.key) : null)
+              if (body.command === 'verify') {
+                const r = await receipt(db, c, c.key ? client(c.key) : null)
+                if (
+                  c.outcome?.action === 'prepaid' &&
+                  r.paymentMode === 'PREPAID' &&
+                  c.mode !== 'PREPAID'
+                ) {
+                  c.mode = 'PREPAID'
+                  event(c, 'TMS payment mode verified · prepaid')
+                }
+                if (r.terminal) recordScan(c, r.terminal, r.nextAttempt, 'sandbox')
+                return r
+              }
+              if (body.command === 'simulate_scan') {
+                if (sandbox || c.key || !c.scope.startsWith('demo:'))
+                  throw new Failure(409, 'demo_only')
+                if (
+                  !c.outcome ||
+                  c.incident ||
+                  c.stopped ||
+                  c.scan ||
+                  !['delivered', 'rto'].includes(body.result) ||
+                  (c.outcome.action === 'rto' && body.result !== 'rto')
+                )
+                  throw new Failure(409, 'invalid_scan')
+                recordScan(c, body.result, c.outcome.action === 'reattempt', 'demo')
+                return publicCase(c)
+              }
               if (body.command === 'propose') await deskProposal(c, body, io(c))
               else
                 operator(c, body.command, body.command === 'reply' ? requireValue(body.text) : '')
@@ -352,4 +414,13 @@ export function createApp(db, env, transport = fetch) {
       }
     },
   }
+}
+
+function recordScan(c, result, nextAttempt, source) {
+  if (c.scan?.result === result) return
+  if (c.scan) throw new Failure(409, 'scan_conflict')
+  const at = Date.now()
+  c.scan = { result, nextAttempt, source, at }
+  const label = source === 'demo' ? 'Simulated final scan' : 'TMS final status observed'
+  event(c, label + (result === 'delivered' ? ' · delivered' : ' · returned to origin'), at)
 }

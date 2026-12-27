@@ -10,6 +10,8 @@
 
 ## If Ritu asks about a wrong reschedule
 
+Show the incident live. In a booked chat, select **Report a problem**. Open **Review**, confirm the original slot and inspect the write references. Take over, ask the customer which slot they intended, and show that a second proposal is disabled. Log the handoff only after the simulated dispatch conversation. The handoff records what the operator did and does not cancel the original run.
+
 > “The booking was wrong. I’m taking this shipment out of automation and checking the customer’s exact words, the proposed date in IST, what they confirmed, and what the courier sees. I’ll ask dispatch to hold the incorrect run and protect the courier from a duplicate-attempt penalty. I won’t send another booking while the first is uncertain. I’ll give you the affected count and next update within 30 minutes.”
 
 Then check the NDR, confirmation, request identity and shipment history. Distinguish a language or date error from a lost response. The sandbox exposes no undo endpoint. Use the authorised dispatch process to correct an existing booking and reconfirm with the customer only if contact is allowed. Pause the affected automation, look for other matching cases and add the incident as a replay test. Restore traffic after manual review of the corrected cohort.
@@ -22,5 +24,7 @@ Then check the NDR, confirmation, request identity and shipment history. Disting
 - **No automatic rerouting.** A changed address or payment mode is a single TMS action. It does not imply a second booking. Validate downstream courier behaviour before combining actions.
 
 ## Week one
+
+Use a separate demo booking to show **Simulate final scan → Returned to origin**. The accepted count stays fixed. Rescue credit falls. Compare **Final delivery outcomes** and **Dispatch follow-up** in Insights. Explain why a final scan for one checked shipment cannot establish an overall reduction in RTO.
 
 Start with a matched control and a small treatment group. Reconcile every write with the courier timeline on day one. Daily, report time-to-first-contact, replies, proposals, confirmations, accepted writes, oldest pending age, handoffs, opt-outs, language mismatch and cost per provisional rescue. Sample refusals and every uncertain write. Investigate 429s, 5xx bursts and missing scans. Freeze affected flows on duplicate bookings or post-STOP contact. Report mature RTO, re-attempt success and cost per incremental delivery once the observation window closes.

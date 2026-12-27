@@ -17,6 +17,12 @@ For a guided code review, use the [20-minute walkthrough](docs/interview.md).
 
 For a human-assisted outcome, choose **Take over → Propose fix**. A reply that changes or declines the proposal cancels it. The operator must propose again. Only the customer's explicit agreement submits the change.
 
+## What if the confirmed slot is wrong?
+
+Select **Report a problem** in the customer chat after a booking, or type “You booked the wrong time.” Open **Review** in the desk. The disputed update moves to the front, the previous receipt stays visible, and the rescue count drops. **Take over** lets the operator reply. A second booking and agent restart are blocked. **Log handoff** records a referral already made through dispatch. The sandbox provides no amendment endpoint and this button does not contact a dispatcher.
+
+On a separate booked demo shipment, select **Simulate final scan → Returned to origin**. Open **Insights** and compare the accepted updates with the final outcomes. A recorded final return removes provisional rescue credit. With a sandbox tenant, **Check TMS record** reads the shipment's final status instead. Missing, non-terminal or mismatched records cannot create delivery credit.
+
 ## Test access
 
 The [public desk](https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site) is open without a login or invitation. There is no shared test password. A new browser profile receives 20 synthetic cases. In **New chat**, choose **Address issue**. Open **Customer chat**, send “Flat 8, Lake Road, near Central School, PIN 11001”, correct the PIN to “110016”, and send “Haan sahi hai”. Return to the desk to inspect the outcome. Use **Review** and **Take over** on a different case to test human intervention.
@@ -29,11 +35,11 @@ The live sandbox requires the evaluator’s own test API key. Do not enter real 
 | --- | --- | --- |
 | Discovery and design | Yes | [Discovery](docs/discovery.md) and [architecture, data model and trade-offs](ARCHITECTURE.md) |
 | Conversation agent | Yes | English, Hinglish, Hindi and Tamil. Explicit confirmation and correction handling. [Evaluation](docs/evaluation.md) |
-| Polling, retry and idempotency | Implemented | Local feed replay and injected lost responses tested. Live tenant creation returned HTTP 500, so remote writes and PIN responses remain unverified |
+| Polling, retry and idempotency | Verified in pilot | Two offline feed scans, injected lost responses and [official sandbox read-back](docs/evaluation.md#official-sandbox-verification) of all five operations |
 | Test hooks | Enabled publicly | Both required paths use JSON. The AWB lookup always uses the supplied sandbox key |
-| Console | Yes | Filterable inbox, assisted proposals, multilingual quick replies, first-contact speed, consent and outcome counts, retry history and unit cost |
+| Console | Yes | Filterable inbox, assisted proposals, multilingual quick replies, prioritised disputes, receipt history, unit cost and final outcomes |
 | Reminder and escalation | Web inbox | One reminder followed by review. A late read catches up both deadlines. Node runs unattended. The hosted demo checks due jobs on API requests |
-| Safety | Pilot controls | Local inference, constrained replies, opt-out and encrypted case contents. See [rollout limits](#rollout-limits) |
+| Safety | Pilot controls | Local inference, constrained replies, opt-out, encrypted case contents and removal of labelled OTPs and payment PINs. See [rollout limits](#rollout-limits) |
 | Optional features | Partial | Brand policy, PIN validation and native scripts implemented. No voice calls or real WhatsApp transport |
 
 ## AI usage log
@@ -43,7 +49,8 @@ The live sandbox requires the evaluator’s own test API key. Do not enter real 
 | Discovery | OpenAI Codex analysed the supplied brief, transcript and data and drafted scope and metrics | Pilot assumptions and the difference between a confirmed intervention and final delivery are documented |
 | Implementation | Codex generated the application, local intent model, multilingual copy, UI, adapters, tests, documentation and deployment configuration | The web app uses local similarity matching and explicit rules. No generative model runs on customer messages |
 | Evaluation | Codex inspected sample wording, wrote the replay harness and fixed failures including a Tamil slot-parsing error | The supplied 300 conversations are a development set. Extra tests cover ambiguous dates, payment negation, opt-outs and lost responses. Hidden cases are unknown |
-| Release | Codex deployed the Worker, exercised the web interface and anonymous HTTP endpoints and reviewed the package | Remote TMS verification needs a working sandbox tenant. The author should independently review the source and practise explaining each decision |
+| Release | Codex deployed the Worker, tested anonymous endpoints, read back five official sandbox outcomes and reviewed the package | A sandbox payment produced a pending link. The author should independently review the source and practise explaining each decision |
+| Recovery and measurement | Codex added post-booking disputes, late replies, terminal status reads, privacy checks and regression scenarios | Demo scans are simulated. An operator checks each sandbox shipment on demand. A handoff is an operator record, with no external dispatch integration |
 
 ## Run locally
 
@@ -112,11 +119,19 @@ node scripts/check-live.mjs http://127.0.0.1:8787
 node scripts/smoke.mjs http://127.0.0.1:8787
 ```
 
-The last two commands need eval enabled. The acceptance test creates a fresh anonymous demo queue and tests eleven synthetic shipments. Allow time for the 30-second no-reply scenario and network latency. CI runs the suite on localhost. For a cookie-free check of the hosted release, run `node scripts/check-live.mjs https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site`.
+The last two commands need eval enabled. The acceptance test creates a fresh anonymous demo queue and tests thirteen synthetic shipments. Allow time for the 30-second no-reply scenario and network latency. CI runs the suite on localhost. For a cookie-free check of the hosted release, run `node scripts/check-live.mjs https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site`.
 
 The [HTTP integration test](tests/http.test.mjs) exercises both eval hooks and all five TMS operations against a local HTTP server with a separate database. It drops a socket after commit. The live application always contacts the official sandbox for eval traffic.
 
-**Official sandbox verification changes one disposable shipment.** Run `node scripts/smoke.mjs https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site` to create a fresh sandbox tenant, request an evening re-attempt and check the shipment timeline after repeated confirmation. If tenant creation is unavailable, supply a disposable tenant via `SMOKE_TMS_KEY` in the environment or a git-ignored `.env`. Only use a base URL you trust with a disposable key. The optional manual GitHub Actions workflow runs the same check against the fixed public site. Normal CI runs without secrets or remote writes.
+**Official sandbox verification changes test shipments.** Run `node scripts/smoke.mjs https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site` to create a fresh sandbox tenant, request an evening re-attempt and check the shipment timeline after repeated confirmation. If tenant creation is unavailable, supply a disposable tenant via `SMOKE_TMS_KEY` in the environment or a git-ignored `.env`. Only use a base URL you trust with a disposable key. The optional manual workflow runs this single-booking check against the fixed public site. Normal CI runs without secrets or remote writes.
+
+For all five actions, run the command below. It always creates a **fresh** sandbox tenant and changes five separate test shipments. It exercises the two exact evaluation routes, validates each shipment in the official TMS, and checks the desk's receipt. It never prints recipient details or keys. Allow several minutes for retries and rate limiting.
+
+```sh
+node scripts/smoke.mjs https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site --all
+```
+
+Payment-link acceptance means that payment is pending. A confirmed return authorises an RTO. Neither is a completed financial or physical transaction.
 
 For Docker, build with `docker build -t ndr-rescue .` and run `docker run --rm -p 127.0.0.1:8787:8787 -v rescue-data:/data -e ENABLE_EVAL=1 ndr-rescue`. Put TLS in front for public service. The Node process checks due jobs every five seconds. The published demo uses the same application through `worker.mjs` with D1, `schema.sql`, secret bindings and the files in `public/`. The Sites wrapper serves those files and executes due jobs on API traffic. For unattended service use the Node process or register the Worker scheduled handler with a one-minute cron. A dedicated live feed should use the Node deployment for the full polling loop.
 

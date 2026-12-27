@@ -18,7 +18,7 @@ export default {
   async fetch(request, env, ctx) {
     const app = desk(env)
     const res = await app.fetch(request)
-    if (new URL(request.url).pathname.startsWith('/api/')) ctx.waitUntil(app.timers())
+    if (new URL(request.url).pathname.startsWith('/api/')) ctx.waitUntil(app.timers(5))
     return res
   },
   async scheduled(event, env, ctx) {

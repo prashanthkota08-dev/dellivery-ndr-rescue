@@ -15,6 +15,8 @@ The supplied 300 labelled conversations are a development replay suite. Their wo
 | Opt-out | 15 | 15 |
 | **Total** | **300** | **300** |
 
+By sample language the result was 94/94 English, 88/88 Hinglish, 69/69 Hindi and 49/49 Tamil. No replay made a second write or wrote an action different from the gold label. The harness also checks required fields separately.
+
 Run `node scripts/eval.mjs <pilot-directory>`. The harness reads both original JSONL files from the supplied folder. It selects shipment context using city and reason, supplies language and brand from the sample, and replays only the customer turns. Scoring reads gold after execution. It checks action and write count, date and slot, corrected address and landmark, bad PIN rejection, opt-out, abuse closure and one reminder followed by escalation. Redirect and concession labels are scored from the agent’s disposition. The harness does not grade fluency.
 
 Relative dates use Monday 14 December 2026, 09:30 IST to avoid Sunday conflicts in the sample labels. Live dates use current IST and reject Sunday. Offline PIN validation accepts formatted six-digit PINs. A separate contract test rejects an otherwise well-formatted unserviceable PIN. No real TMS writes occur during corpus replay.
@@ -23,18 +25,35 @@ Relative dates use Monday 14 December 2026, 09:30 IST to avoid Sunday conflicts 
 
 The replay produced 820 outbound messages, 21 silence escalations and 183 provisional rescues (97 + 55 + 31). Illustrative cost is (820 × ₹0.35 + 21 × ₹8) / 183 = **₹2.49 per provisional rescue**. The assumptions are configurable via `MESSAGE_INR` and `REVIEW_INR`. Browser messaging incurs no provider fee in this demo. The estimate omits hosting, training and fulfilment costs. With the same spend of ₹455, at least 46 incremental deliveries are needed to remain under ₹10 per incremental delivery.
 
+## Official sandbox verification
+
+On 27 December 2026 a disposable sandbox tenant accepted five operations through the two public evaluation hooks. [The smoke test](../scripts/smoke.mjs) reads shipment timelines independently with the same tenant key. Duplicate confirmations left one new event per shipment. For STOP it also checks silence on a later message. A previous tenant creation failure on 26 December returned HTTP 500. The service recovered the next day.
+
+| Customer journey | Independent observation |
+| --- | --- |
+| English evening booking | One new booking event contained the requested IST date and evening slot after two confirmations |
+| Address with a five-digit PIN, correction and Hindi confirmation | The PIN endpoint reported serviceable for 110016. The new address, landmark and corrected PIN matched the saved update |
+| Tamil online payment | One `PAYMENT_LINK_SENT` event. Payment mode was `PREPAID_PENDING` |
+| Hinglish refusal | One `RTO_CONFIRMED` event. No final delivery or physical return is inferred |
+| STOP and further contact | One `CUSTOMER_OPTED_OUT` event, suppression flag set, no further reply |
+
+Reproduce with `node scripts/smoke.mjs https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site --all`. The full check provisions its own disposable tenant. In the final run all five desk receipts also matched one event each. The service can throttle or fail. This is point-in-time evidence for these scenarios. Lost responses are deliberately injected only in the local integration test and public simulator.
+
+A separate Chrome Incognito walkthrough on 27 December confirmed a synthetic evening booking, used **Report a problem**, and verified that the case ranked first in Review. **Take over** allowed an operator reply, blocked rebooking and retained the single original simulated change. Insights separated the dispute from provisional rescues.
+
 ## Reliability checks
 
 - `node scripts/pilot.mjs <pilot-directory>` passed two complete scans, 80 pages of 50 events, 2,000 unique conversations and zero duplicate greetings. It skips elapsed rate-limit waits. The separate limiter test checks expiry.
-- `npm test` passed 71 tests locally, including the 34 additional customer scenarios below. The suite checks headers, payloads, consent, ambiguous dates, concurrent confirmation, a committed write whose response is lost, recovery, opt-out across shipments, serviceability, takeover, tenant separation and encrypted storage.
-- The cookie-free check in [scripts/check-live.mjs](../scripts/check-live.mjs) passed all eleven synthetic journeys on the [public contest release](https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site) and locally on 26 December 2026. It covers rejection of stale confirmations, repeated consent, rejected and corrected PINs, Hindi digits, Tamil replies, refusal, abuse, takeover, STOP, metric reconciliation, 24-hour times and one reminder followed by handoff. The simulated lost response left one change after two attempts.
+- `npm test` passed 110 tests locally. The suite checks headers, payloads, consent, ambiguous dates, concurrent confirmation, a committed write whose response is lost, recovery, opt-out across shipments, serviceability, takeover, tenant separation and encrypted storage.
+- The cookie-free check in [scripts/check-live.mjs](../scripts/check-live.mjs) passed thirteen synthetic shipments on the [public contest release](https://dellivery-ndr-rescue.arisencomet1024.chatgpt.site). It covers stale confirmations, repeated consent, rejected and corrected PINs, Hindi digits, Tamil replies, refusal, abuse, takeover, STOP, KPI reconciliation, 24-hour times, one reminder and handoff, a late reply, a disputed booking, terminal scans, sensitive codes and unavailable customers. The simulated lost response left one change after two attempts.
 - The [separate HTTP contract test](../tests/http.test.mjs) runs two real loopback servers. It injects HTTP 500 and 429 on feed reads, checks a rejected and accepted PIN, fires two confirmations concurrently and closes the first booking connection after the independent SQLite ledger commits. Read-back found five changes for five shipments, one per endpoint, with both booking attempts using the same request key. Only this test redirects the transport. It uses a synthetic implementation of the documented API and provides no evidence of the external service's availability.
 - Node and Python reached the public JSON routes without cookies. A PowerShell GET to the site received a Cloudflare browser challenge while the JSON POST returned the expected input error. Automated access may depend on the client and network.
 - The first deployed receipt view returned HTTP 500 even though chat had succeeded. Replacing a database wildcard search with indexed point reads fixed it. A browser check of the Hindi flow showed one customer confirmation and two attempts sharing the same reference in Shipment details. These receipts belong to the simulator.
 - A diagnostic comparison found an initial Worker fetch error. After binding the native transport correctly, an invalid test key produced the same 401 from the public eval route and the sandbox. This establishes outbound connectivity and error propagation only.
-- The sandbox documentation responded, but `POST /v1/sandbox/tenants` repeatedly returned `500 INTERNAL`. No successful remote write or real serviceability response is claimed. Run the smoke script with an existing disposable tenant or after the endpoint recovers.
 
 ## Additional cases outside the sample pack
+
+The first 31 [recovery checks](../tests/recovery.test.mjs) included multilingual unavailability, informal confirmations, refusal of a return, private payment codes, disputed bookings and late replies. The previous build passed just three. The initial fix for future absence also rejected eight past-tense explanations in the original replay. Separate past-tense handling restored those eight, with additional Hindi and Hinglish regressions. The suite also checks that an HTTP success containing an explicit rejection cannot produce a rescue.
 
 [34 additional scenarios](../tests/edge.test.mjs) target mistakes identified during exploratory testing. The previous release passed 7 of 34 on this deliberately difficult set. After fixes the local build passed 34 of 34. This comparison measures regression coverage on known failures. It cannot predict hidden-test accuracy.
 

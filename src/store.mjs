@@ -90,7 +90,16 @@ export class Store {
     if (!row) return null
     return this.open(row.body, id)
   }
-  async save(c, insert = false) {
+  async readWithSuppression(id) {
+    const row = (
+      await this.sql(
+        "SELECT c.body, s.v AS suppressed FROM cases c LEFT JOIN kv s ON s.k='stop:'||c.contact WHERE c.id=?",
+        id,
+      )
+    )[0]
+    return row ? { item: await this.open(row.body, id), suppressed: !!row.suppressed } : {}
+  }
+  async record(c) {
     const {
       id,
       scope,
@@ -116,9 +125,16 @@ export class Store {
       state,
       created,
       updated,
-      resolved,
+      resolved: c.incident ? undefined : resolved,
+      incident: !!c.incident,
+      lateReply: !!c.lateReply,
+      accepted: !!c.outcome,
+      paymentPending: c.mode === 'PREPAID_PENDING',
+      scan: c.scan,
       amount,
       reviewAt: c.reviewAt,
+      reminderAt: c.reminderAt,
+      reminded: !!c.reminded,
       firstContactMs:
         c.failedAt && c.messages[0]?.role === 'agent' && created >= c.failedAt
           ? created - c.failedAt
@@ -133,10 +149,13 @@ export class Store {
             .split(' ')
             .map((w) => w[0])
             .join('') + ' •••',
-      action: c.outcome?.action,
+      action: c.incident ? undefined : c.outcome?.action,
       contacted: c.messages.some((m) => m.role === 'agent'),
       outbound: c.messages.filter((m) => m.role !== 'customer').length,
-      review: c.history.some((h) => /review|desk|took over/i.test(h.label)),
+      review:
+        c.state === 'review' ||
+        !!c.incident ||
+        c.history.some((h) => /review|desk|took over/i.test(h.label)),
     }
     const due = c.pending
       ? c.pending.retryAt
@@ -145,26 +164,47 @@ export class Store {
           ? c.reviewAt || c.reminded + this.delay
           : c.reminderAt || c.created + this.delay
         : null
+    return [id, scope, contact, JSON.stringify(summary), await this.seal(c, id), updated, due]
+  }
+  async save(c, insert = false) {
     const verb = insert ? 'INSERT OR IGNORE' : 'INSERT OR REPLACE'
     await this.sql(
       verb + ' INTO cases(id,scope,contact,summary,body,updated,due) VALUES(?,?,?,?,?,?,?)',
-      id,
-      scope,
-      contact,
-      JSON.stringify(summary),
-      await this.seal(c, id),
-      updated,
-      due,
+      ...(await this.record(c)),
     )
   }
+  // Ten records fit the parameter budget. Keep each existing case on a partial
+  // seed retry, even if an operator edited it while the first load was interrupted.
+  async seedCases(cases) {
+    for (let i = 0; i < cases.length; i += 10) {
+      const batch = await Promise.all(cases.slice(i, i + 10).map((c) => this.record(c)))
+      await this.sql(
+        'INSERT OR IGNORE INTO cases(id,scope,contact,summary,body,updated,due) VALUES' +
+          batch.map(() => '(?,?,?,?,?,?,?)').join(','),
+        ...batch.flat(),
+      )
+    }
+  }
   async list(scope) {
-    return (await this.sql('SELECT summary FROM cases WHERE scope=? ORDER BY updated DESC', scope))
+    const now = Date.now()
+    return (
+      await this.sql(
+        "SELECT c.summary, s.v AS suppressed FROM cases c LEFT JOIN kv s ON s.k='stop:'||c.contact WHERE c.scope=? ORDER BY c.updated DESC",
+        scope,
+      )
+    )
       .map((r) => {
         const row = JSON.parse(r.summary)
         // A legacy confirmed result is evidence of both a reply and consent.
         row.replied ??= !!row.resolved
         row.confirmed ??= !!row.resolved
-        if (row.state === 'waiting' && row.reviewAt <= Date.now()) {
+        if (r.suppressed) row.state = 'opted_out'
+        if (row.state === 'waiting' && !row.reminded && row.reminderAt <= now) {
+          row.outbound++
+          row.reminded = true
+          row.updated = row.reminderAt
+        }
+        if (row.state === 'waiting' && row.reviewAt <= now) {
           row.state = 'review'
           row.review = true
           row.updated = row.reviewAt

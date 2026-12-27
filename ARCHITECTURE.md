@@ -74,9 +74,19 @@ The desk can pause automation and send a structured proposal. The same slot, bra
 
 **Two different protections apply to one change.** Every web proposal gets a random version. Quick replies carry the displayed version and typing captures the version at the first keystroke. Under the case lease, an affirmative reply to an outdated proposal receives HTTP 409 and a prompt to reread the new details. STOP stays available. The prescribed eval API remains text-only, so it relies on one customer turn at a time and applies consent to the current proposal. Once confirmed, the separate TMS idempotency key stays stable across retries.
 
+The web chat asks for an updated customer view in the POST response. This saves a second GET after each turn. It uses the same allowlist as the customer GET route. The web desk refreshes its list and selected case concurrently and checks the current selection before rendering. The eval response stays limited to the required fields. The two-turn payment flow records a link as pending until a later TMS read verifies prepaid mode.
+
 [Slot extraction](src/schedule.mjs) recognises ISO and Indian day-first dates, English month names, relative days and clock times. The pilot maps 06:00–11:59 to morning, 12:00–16:59 to afternoon and 17:00–21:59 to evening. These are interpretation assumptions. Only the named window appears in the confirmation and write. The TMS contract supplies no exact-time guarantee or same-day hub cut-off. Conflicting times and invalid dates require a new answer.
 
-The pull inbox stores both deadlines on ingestion. Reading a case after a quiet period catches up the reminder and handoff in order under a lease. The timeline shows their effective deadlines. Wall-clock delivery outside the browser would require an outbound provider and an unattended worker.
+The web inbox queues the localised reminder text and both deadlines on ingestion. A reply, suppression or takeover removes the queued text. The list projects due reminders and handoffs from stored timestamps, including the outbound count. Opening the case or processing a due job materialises them once under the case lease. A late reply gets one acknowledgement and stays with the desk. The timeline shows effective deadlines. Wall-clock delivery outside the browser would require an outbound provider and an unattended worker.
+
+## After a booking
+
+The encrypted case keeps the accepted payload, original confirmation time and receipt even when a customer reports a problem. A dispute opens a priority review. The server blocks proposals and automation restart. An operator may reply and record a dispatch handoff. The summary excludes disputed outcomes from resolved and rescued totals while preserving the acceptance count. This stops a duplicate without implying the original booking was cancelled. STOP takes precedence throughout.
+
+An operator can refresh the sandbox shipment independently with **Check TMS record**. The receipt adapter requires a matching AWB and allowlisted terminal status before recording a final observation. The observation time is when the desk checked. Repeated reads of the same result are idempotent. A conflicting terminal result returns HTTP 409 for investigation. Only an explicitly numbered next attempt is eligible for next-attempt delivery metrics. The simulator has a separate demo-only scan command. Summary rows contain outcome, source, observation time and next-attempt evidence, never a raw TMS response.
+
+RTO among checked final scans is a diagnostic. Selection bias and incomplete follow-up prevent using this subset alone to estimate lift. Production needs an automated sweep of the entire treatment and control cohorts, joined by shipment and attempt.
 
 ## Trade-offs and limits
 

@@ -82,7 +82,7 @@ function nearest(s) {
   return match
 }
 export function language(t, prev = 'en') {
-  if (/[\u0b80-\u0bff]/.test(t)) return 'ta'
+  if (/[\u0b80-\u0bff]|\b(?:naalai\w*|sa+yan?ka+lam|vaanga|anupunga|seri)\b/i.test(t)) return 'ta'
   if (/[\u0900-\u097f]/.test(t)) return 'hi'
   if (
     /\b(haan+|haanji|hanji|han|ji|kal|kl|aaj|parso+n?|suba?h|dop[ae]ha?r|sha+m|nahi|nhi|hai|karo|kya|tha|chahiye|bhej\w*|ghar|paas|karta|lunga|tum|bhai|karna|mujhe|mat|accha|batao|sahi|theek|thik|pakka|wapas|krdo|kar do)\b/i.test(
@@ -99,6 +99,9 @@ export function language(t, prev = 'en') {
   return prev
 }
 export const confirmed = (s) =>
+  /^(?:yes[ ,]+)?(?:that works for me|that sounds good|please go ahead|go ahead please|let's do it|book it please|confirm it|i confirm|yes i confirm|yes please proceed|ठीक है कर दो|(?:हाँ|हां|जी|ठीक है)[, ]+(?:पक्का |कन्फर्म )?(?:कर दो|कर देना|कर दीजिये|कर दीजिए)|(?:haan|ha|han|ji|theek hai)[, ]+(?:confirm |pakka )?(?:kar dena|krdo|kar dijiye)|seri|sari|(?:சரி|ஆம்)[, ]+(?:உறுதி|உறுதிப்படுத்துகிறேன்|செய்யவும்)|உறுதி)[\s,!।.]*$/iu.test(
+    s,
+  ) ||
   /^(?:yes|yep|yeah|yup|sure|done|absolutely|confirmed|confirm|go ahead|okay|ok|correct|sounds good|please do|do it|book it|that works|fine|perfect|right|y|haan+|haanji|hanji|ha|han|ji|sahi|bilkul|theek|thik|हाँ|हां|हा|जी|सही|ठीक|ஆம்|ஆமாம்|சரி|ஓகே)(?:[\s,!।.]+(?:please|yes|it|that|is|that's|correct|right|confirm(?:ed)?|go ahead|do it|do that|book it|reschedule it|go for it|send it|please do|proceed|ok|thanks|thank you|pakka|done|haan|haanji|bilkul|हाँ|हां|ஆம்|sure|fine|sahi|hai|ji|kar do|karo|bilkul|theek|thik|सही|है|जी|ठीक|करें|कर दीजिए|சரி|தான்|செய்யுங்கள்))*[\s,!।.]*$/iu.test(
     s,
   )
@@ -106,6 +109,25 @@ export const negative = (s) =>
   /^(no|nope|nah|wrong|incorrect|no thanks|no thank you|nahi|nhi|galat|नहीं|गलत|இல்லை|தவறு)[.! ,।]*$/i.test(
     s,
   )
+// Confirmation that names an action must match the open proposal. For example,
+// “yes, send a link” cannot authorise the return in the previous question.
+export function accepts(s, action) {
+  if (confirmed(s)) return true
+  const clean = s
+    .toLowerCase()
+    .replace(/[.!।]+$/u, '')
+    .replace(/[, ]+/g, ' ')
+    .trim()
+  if (action === 'prepaid')
+    return /^(?:(?:yes|ok|sure) (?:please )?send (?:me )?(?:the )?(?:payment )?link|(?:haan|ji|han) link bhej (?:do|dena)|(?:हाँ|हां|जी) (?:लिंक )?भेज (?:दो|दीजिए)|(?:சரி|ஆம்) இணைப்பை அனுப்புங்கள்)$/.test(
+      clean,
+    )
+  if (action === 'rto')
+    return /^(?:yes (?:please )?(?:return it|send it back|cancel it)|(?:haan|ji) wapas bhej do|(?:हाँ|हां|जी) वापस भेज दो|(?:ஆம்|சரி) (?:திருப்பி )?அனுப்புங்கள்)$/.test(
+      clean,
+    )
+  return false
+}
 export function intent(t) {
   if (
     /idiot|stupid|hell\b|useless|shut up|fuck|asshole|bastard|bullshit|moron|bitch|haram|chuti|bakwa|bekaar|pagal|badtameez|बेकार|पागल|बकवास|साला|बेवकूफ|பயனற்ற|முட்டாள்/i.test(
@@ -128,6 +150,12 @@ export function intent(t) {
   )
     return 'dispute'
   // Negative scope matters. Refusing a return means the customer still wants the order.
+  if (
+    /(?:do not|don't|dont|never)\s+(?:want|need|wish)\s+to\s+(?:return|cancel|send (?:this|it) back)|(?:upi|online|prepaid)\s+mat\b|(?:वापस|रद्द) नहीं करना|ரத்து செய்யாதீ/i.test(
+      t,
+    )
+  )
+    return 'reattempt'
   if (
     /(?:do not|don't|dont|never|please don't|not to)\s+(?:send|ship|take)\s+(?:(?:it|this|the (?:order|package|parcel))\s+)?back|(?:return|wap[ai]s|cancel)\s+(?:mat|nahi|nhi)\b|(?:वापस|रद्द)\s*(?:मत|नहीं)|திருப்பி\s*அனுப்ப\s*வேண்டாம்|ரத்து செய்ய வேண்டாம்/i.test(
       t,
@@ -191,6 +219,13 @@ export function parseAddress(text, prior = {}) {
   const pins = /\b(?:pin(?:\s*code)?|postal code)\b|पिन|அஞ்சல்|பின்கோ/i
   const marks =
     /\b(?:landmark|near|next to|opposite|behind|ke paas)\b|के पास|पहचान|அருகில்|அடையாளம்/i
+  if (
+    prior.pincode &&
+    /(?:not|wrong|incorrect|गलत)\s+\d{5,7}\b|\d{5,7}\s*(?:नहीं|nahi|wrong|இல்லை)/i.test(text)
+  ) {
+    delete a.pincode
+    return a
+  }
   if (correction && prior.pincode && pins.test(text)) {
     delete a.pincode
     if (!/\d{3}/.test(text)) return a
